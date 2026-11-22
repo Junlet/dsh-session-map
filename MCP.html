@@ -1135,5 +1135,150 @@ svg:not([data-fill]) > :not([fill]):not([stroke]){fill:none;stroke:currentColor;
       </div>
     </div>
   </div>
+</section><section data-id="list-short" data-type="page" data-canvas="0,2800" data-name="⑤b 列表 · 矮屏 · 右栏整片滚动" style="width:1000px;height:540px;background-color:var(--color-base);overflow:hidden">
+  <div data-id="list-short__shell" data-type="frame" data-name="页面骨架" style="display:flex;flex-direction:column;width:100%;height:100%;font-family:var(--font-body);font-size:13px;color:var(--color-ink)">
+    <div data-id="list-short__header" data-type="frame" data-name="页头（只留标题）" style="display:flex;flex-direction:column;gap:4px;padding:18px 24px 14px 24px;background-color:var(--color-layer1);border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+      <h1 data-id="list-short__title" data-type="text" style="font-size:16px;font-weight:600;line-height:1.4">MCP</h1>
+      <p data-id="list-short__desc" data-type="text" style="font-size:12.5px;line-height:1.5;color:var(--color-muted)">管理当前 profile 的原生 dsh-mcp-client 服务器：增删改、启停、HTTP 鉴权；写入 cordis.patch.yml。</p>
+    </div>
+    <div data-id="list-short__split" data-type="frame" style="display:flex;flex-direction:row;min-height:0;flex:1 1 0%">
+      <div data-id="list-short__master" data-type="frame" data-name="服务器列表（含控件）" style="display:flex;flex-direction:column;gap:10px;padding:14px;width:400px;flex:0 0 auto;background-color:var(--color-layer2);border-width:0 1px 0 0;border-style:solid;border-color:var(--color-line);overflow:auto">
+        <div data-id="list-short__controls" data-type="frame" data-name="列表控件区" style="display:flex;flex-direction:column;gap:9px;padding:0 0 11px 0;border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+          <div data-id="list-short__actions" data-type="frame" style="display:flex;flex-direction:row;align-items:center;gap:7px">
+            <span data-id="list-short__btn-add" data-type="text" style="padding:0 11px;height:30px;background-color:var(--color-brand);border-radius:8px;font-size:12.5px;font-weight:600;line-height:30px;color:var(--color-base);white-space:nowrap">添加服务器</span>
+            <span data-id="list-short__btn-import" data-type="text" style="padding:0 10px;height:30px;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:8px;font-size:12.5px;line-height:30px;color:var(--color-ink)">导入</span>
+            <span data-id="list-short__btn-export" data-type="text" style="padding:0 10px;height:30px;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:8px;font-size:12.5px;line-height:30px;color:var(--color-ink)">导出</span>
+            <span data-id="list-short__updated" data-type="text" style="min-width:0;flex:1 1 auto;font-size:11px;color:var(--color-muted);text-align:right;white-space:nowrap">更新于 10:24</span>
+          </div>
+          <div data-id="list-short__searchrow" data-type="frame" style="display:flex;flex-direction:row;align-items:center;gap:7px">
+            <div data-id="list-short__search" data-type="frame" style="display:flex;flex-direction:row;align-items:center;padding:0 11px;height:32px;min-width:0;flex:1 1 0%;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:8px">
+              <span data-id="list-short__search-text" data-type="text" style="font-size:12.5px;color:var(--color-muted)">搜索名称、命令或 URL</span>
+            </div>
+            <span data-id="list-short__btn-refresh" data-type="text" style="padding:0 10px;height:32px;flex:0 0 auto;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:8px;font-size:12.5px;line-height:32px;color:var(--color-ink)">刷新</span>
+          </div>
+          <div data-id="list-short__chips" data-type="frame" style="display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px">
+            <span data-id="list-short__chip-all" data-type="text" style="padding:0 9px;height:26px;background-color:#6e8ef72e;border-radius:999px;font-size:11.5px;font-weight:600;line-height:26px;color:#a9bdff">全部 3</span>
+            <span data-id="list-short__chip-online" data-type="text" style="padding:0 9px;height:26px;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:999px;font-size:11.5px;line-height:26px;color:var(--color-muted)">已连接 2</span>
+            <span data-id="list-short__chip-auth" data-type="text" style="padding:0 9px;height:26px;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:999px;font-size:11.5px;line-height:26px;color:var(--color-muted)">需鉴权 0</span>
+            <span data-id="list-short__chip-off" data-type="text" style="padding:0 9px;height:26px;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:999px;font-size:11.5px;line-height:26px;color:var(--color-muted)">已禁用 1</span>
+          </div>
+        </div>
+        <div data-id="list-short__row-x" data-type="frame" data-name="xterminal 行" style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;background-color:var(--color-layer1);border:1px solid var(--color-brand);border-radius:12px;box-shadow:0 0 0 1px var(--color-brand)">
+          <div data-id="list-short__row-x-top" data-type="frame" style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:10px">
+            <div data-id="list-short__row-x-id" data-type="frame" style="display:flex;flex-direction:row;align-items:center;gap:8px;min-width:0">
+              <div data-id="list-short__dot-x" data-type="shape" data-kind="rect" style="width:8px;height:8px;flex:0 0 auto;background-color:var(--color-success);border-radius:999px"></div>
+              <span data-id="list-short__name-x" data-type="text" style="font-size:14px;font-weight:600;white-space:nowrap">xterminal</span>
+              <span data-id="list-short__badge-x" data-type="text" style="padding:2px 8px;flex:0 0 auto;background-color:#f0854c26;border-radius:999px;font-size:11px;font-weight:600;color:var(--color-http)">HTTP</span>
+            </div>
+            <div data-id="list-short__switch-x" data-type="frame" data-name="启用开关" style="position:relative;width:36px;height:20px;flex:0 0 auto;background-color:var(--color-success);border-radius:999px">
+              <div data-id="list-short__switch-x-knob" data-type="shape" data-kind="rect" style="position:absolute;left:18px;top:2px;width:16px;height:16px;background-color:#ffffff;border-radius:999px"></div>
+            </div>
+          </div>
+          <p data-id="list-short__meta-x" data-type="text" style="font-size:11.5px;line-height:1.45;color:var(--color-muted)">HTTP · http://127.0.0.1:12335/mcp · 12 个工具 · 已连接</p>
+        </div>
+        <div data-id="list-short__row-y" data-type="frame" data-name="yunxiao 行" style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:12px">
+          <div data-id="list-short__row-y-top" data-type="frame" style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:10px">
+            <div data-id="list-short__row-y-id" data-type="frame" style="display:flex;flex-direction:row;align-items:center;gap:8px;min-width:0">
+              <div data-id="list-short__dot-y" data-type="shape" data-kind="rect" style="width:8px;height:8px;flex:0 0 auto;background-color:var(--color-success);border-radius:999px"></div>
+              <span data-id="list-short__name-y" data-type="text" style="font-size:14px;font-weight:600;white-space:nowrap">yunxiao</span>
+              <span data-id="list-short__badge-y" data-type="text" style="padding:2px 8px;flex:0 0 auto;background-color:#f0854c26;border-radius:999px;font-size:11px;font-weight:600;color:var(--color-http)">HTTP</span>
+            </div>
+            <div data-id="list-short__switch-y" data-type="frame" data-name="启用开关" style="position:relative;width:36px;height:20px;flex:0 0 auto;background-color:var(--color-success);border-radius:999px">
+              <div data-id="list-short__switch-y-knob" data-type="shape" data-kind="rect" style="position:absolute;left:18px;top:2px;width:16px;height:16px;background-color:#ffffff;border-radius:999px"></div>
+            </div>
+          </div>
+          <p data-id="list-short__meta-y" data-type="text" style="font-size:11.5px;line-height:1.45;color:var(--color-muted)">HTTP · openapi-rdc.aliyuncs.com/ai/mcp · 31 个工具 · 已连接</p>
+        </div>
+        <div data-id="list-short__row-fs" data-type="frame" data-name="filesystem 行（禁用）" style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:12px;opacity:0.72">
+          <div data-id="list-short__row-fs-top" data-type="frame" style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:10px">
+            <div data-id="list-short__row-fs-id" data-type="frame" style="display:flex;flex-direction:row;align-items:center;gap:8px;min-width:0">
+              <div data-id="list-short__dot-fs" data-type="shape" data-kind="rect" style="width:8px;height:8px;flex:0 0 auto;background-color:var(--color-line);border-radius:999px"></div>
+              <span data-id="list-short__name-fs" data-type="text" style="font-size:14px;font-weight:600;white-space:nowrap">filesystem</span>
+              <span data-id="list-short__badge-fs" data-type="text" style="padding:2px 8px;flex:0 0 auto;background-color:#6e8ef726;border-radius:999px;font-size:11px;font-weight:600;color:var(--color-brand)">stdio</span>
+            </div>
+            <div data-id="list-short__switch-fs" data-type="frame" data-name="禁用开关" style="position:relative;width:36px;height:20px;flex:0 0 auto;background-color:var(--color-line);border-radius:999px">
+              <div data-id="list-short__switch-fs-knob" data-type="shape" data-kind="rect" style="position:absolute;left:2px;top:2px;width:16px;height:16px;background-color:#ffffff;border-radius:999px"></div>
+            </div>
+          </div>
+          <p data-id="list-short__meta-fs" data-type="text" style="font-size:11.5px;line-height:1.45;color:var(--color-muted)">stdio · npx -y @modelcontextprotocol/server-filesystem · 已禁用</p>
+        </div>
+      </div>
+      <div data-id="list-short__detailWrap" data-type="frame" data-name="右栏容器（滚动条覆在右边缘）" style="position:relative;display:flex;flex-direction:row;min-width:0;flex:1 1 auto;background-color:var(--color-layer1)">
+        <div data-id="list-short__detail" data-type="frame" data-name="xterminal 详情（整片滚动）" style="display:flex;flex-direction:column;gap:14px;padding:20px 24px;min-width:0;flex:1 1 auto;background-color:var(--color-layer1);overflow:auto">
+          <div data-id="list-short__detail-head" data-type="frame" style="display:flex;flex-direction:row;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:14px;flex-shrink:0">
+            <div data-id="list-short__detail-title" data-type="frame" style="display:flex;flex-direction:column;gap:6px;min-width:0">
+              <div data-id="list-short__detail-namerow" data-type="frame" style="display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px">
+                <div data-id="list-short__detail-dot" data-type="shape" data-kind="rect" style="width:10px;height:10px;flex:0 0 auto;background-color:var(--color-success);border-radius:999px"></div>
+                <h2 data-id="list-short__detail-name" data-type="text" style="font-size:18px;font-weight:700">xterminal</h2>
+                <span data-id="list-short__detail-badge" data-type="text" style="padding:2px 8px;flex:0 0 auto;background-color:#f0854c26;border-radius:999px;font-size:11px;font-weight:600;color:var(--color-http)">HTTP</span>
+                <span data-id="list-short__detail-pill" data-type="text" style="padding:3px 8px;flex:0 0 auto;background-color:#4cc38a26;border-radius:999px;font-size:12px;font-weight:600;color:var(--color-success)">已连接</span>
+              </div>
+              <p data-id="list-short__detail-sub" data-type="text" style="font-size:12.5px;line-height:1.5;color:var(--color-muted)">mcp__xterminal__* · 配置 id：mcp-xterminal · 工具命名空间 xterminal</p>
+            </div>
+            <div data-id="list-short__detail-actions" data-type="frame" style="display:flex;flex-direction:row;align-items:center;gap:8px">
+              <span data-id="list-short__btn-edit" data-type="text" style="padding:0 12px;height:30px;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:8px;font-size:12.5px;line-height:30px;color:var(--color-ink)">编辑</span>
+              <span data-id="list-short__btn-diagnose" data-type="text" style="padding:0 12px;height:30px;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:8px;font-size:12.5px;line-height:30px;color:var(--color-ink)">诊断</span>
+              <span data-id="list-short__btn-delete" data-type="text" style="padding:0 12px;height:30px;background-color:var(--color-layer1);border:1px solid #f4717a66;border-radius:8px;font-size:12.5px;line-height:30px;color:var(--color-error)">删除</span>
+            </div>
+          </div>
+          <div data-id="list-short__fields" data-type="frame" data-name="字段卡" style="display:flex;flex-direction:column;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:12px;overflow:hidden;flex-shrink:0">
+            <div data-id="list-short__field-1" data-type="frame" style="display:flex;flex-direction:row;align-items:flex-start;justify-content:space-between;gap:16px;padding:11px 14px;border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+              <span data-id="list-short__field-1-label" data-type="text" style="flex:0 0 auto;font-size:12px;font-weight:600;color:var(--color-muted)">传输</span>
+              <span data-id="list-short__field-1-value" data-type="text" style="font-family:var(--font-mono);font-size:12.5px;text-align:right">streamable-http</span>
+            </div>
+            <div data-id="list-short__field-2" data-type="frame" style="display:flex;flex-direction:row;align-items:flex-start;justify-content:space-between;gap:16px;padding:11px 14px;background-color:var(--color-layer2);border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+              <span data-id="list-short__field-2-label" data-type="text" style="flex:0 0 auto;font-size:12px;font-weight:600;color:var(--color-muted)">URL</span>
+              <span data-id="list-short__field-2-value" data-type="text" style="font-family:var(--font-mono);font-size:12.5px;text-align:right">http://127.0.0.1:12335/mcp</span>
+            </div>
+            <div data-id="list-short__field-3" data-type="frame" style="display:flex;flex-direction:row;align-items:flex-start;justify-content:space-between;gap:16px;padding:11px 14px;border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+              <span data-id="list-short__field-3-label" data-type="text" style="flex:0 0 auto;font-size:12px;font-weight:600;color:var(--color-muted)">请求头</span>
+              <span data-id="list-short__field-3-value" data-type="text" style="font-family:var(--font-mono);font-size:12.5px;text-align:right">Authorization: Bearer ••••••••</span>
+            </div>
+            <div data-id="list-short__field-4" data-type="frame" style="display:flex;flex-direction:row;align-items:flex-start;justify-content:space-between;gap:16px;padding:11px 14px;border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+              <span data-id="list-short__field-4-label" data-type="text" style="flex:0 0 auto;font-size:12px;font-weight:600;color:var(--color-muted)">调用超时</span>
+              <span data-id="list-short__field-4-value" data-type="text" style="font-family:var(--font-mono);font-size:12.5px;text-align:right">120,000 ms · 自动重连开</span>
+            </div>
+            <div data-id="list-short__field-5" data-type="frame" style="display:flex;flex-direction:row;align-items:flex-start;justify-content:space-between;gap:16px;padding:11px 14px;background-color:var(--color-layer2)">
+              <span data-id="list-short__field-5-label" data-type="text" style="flex:0 0 auto;font-size:12px;font-weight:600;color:var(--color-muted)">工具命名</span>
+              <span data-id="list-short__field-5-value" data-type="text" style="font-family:var(--font-mono);font-size:12.5px;text-align:right">mcp__xterminal__&lt;tool&gt;</span>
+            </div>
+          </div>
+          <div data-id="list-short__tools" data-type="frame" data-name="工具区（跟随整栏滚动，不再单独滚）" style="display:flex;flex-direction:column;gap:8px;flex-shrink:0">
+            <div data-id="list-short__tools-head" data-type="frame" style="display:flex;flex-direction:row;align-items:baseline;justify-content:space-between;gap:10px">
+              <span data-id="list-short__tools-title" data-type="text" style="font-size:13.5px;font-weight:700">工具 12</span>
+              <span data-id="list-short__tools-hint" data-type="text" style="font-size:12px;color:var(--color-muted)">整栏一起滚，工具不再单独滚</span>
+            </div>
+            <div data-id="list-short__tool-list" data-type="frame" style="display:flex;flex-direction:column;background-color:var(--color-layer1);border:1px solid var(--color-line);border-radius:12px;overflow:hidden">
+              <div data-id="list-short__tool-1" data-type="frame" style="display:flex;flex-direction:column;gap:4px;padding:11px 14px;border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+                <span data-id="list-short__tool-1-name" data-type="text" style="font-family:var(--font-mono);font-size:13px;font-weight:600">terminal_exec</span>
+                <p data-id="list-short__tool-1-desc" data-type="text" style="font-size:12px;line-height:1.45;color:var(--color-muted)">在主机上执行终端命令并取回输出</p>
+              </div>
+              <div data-id="list-short__tool-2" data-type="frame" style="display:flex;flex-direction:column;gap:4px;padding:11px 14px;background-color:var(--color-layer2);border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+                <span data-id="list-short__tool-2-name" data-type="text" style="font-family:var(--font-mono);font-size:13px;font-weight:600">read_file</span>
+                <p data-id="list-short__tool-2-desc" data-type="text" style="font-size:12px;line-height:1.45;color:var(--color-muted)">读取主机上的文本文件内容</p>
+              </div>
+              <div data-id="list-short__tool-3" data-type="frame" style="display:flex;flex-direction:column;gap:4px;padding:11px 14px;border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+                <span data-id="list-short__tool-3-name" data-type="text" style="font-family:var(--font-mono);font-size:13px;font-weight:600">write_file</span>
+                <p data-id="list-short__tool-3-desc" data-type="text" style="font-size:12px;line-height:1.45;color:var(--color-muted)">覆盖写入主机上的文件</p>
+              </div>
+              <div data-id="list-short__tool-4" data-type="frame" style="display:flex;flex-direction:column;gap:4px;padding:11px 14px;background-color:var(--color-layer2);border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+                <span data-id="list-short__tool-4-name" data-type="text" style="font-family:var(--font-mono);font-size:13px;font-weight:600">list_dir</span>
+                <p data-id="list-short__tool-4-desc" data-type="text" style="font-size:12px;line-height:1.45;color:var(--color-muted)">列出目录下的文件与子目录</p>
+              </div>
+              <div data-id="list-short__tool-5" data-type="frame" style="display:flex;flex-direction:column;gap:4px;padding:11px 14px;border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+                <span data-id="list-short__tool-5-name" data-type="text" style="font-family:var(--font-mono);font-size:13px;font-weight:600">grep_files</span>
+                <p data-id="list-short__tool-5-desc" data-type="text" style="font-size:12px;line-height:1.45;color:var(--color-muted)">按正则搜索主机上的文件内容</p>
+              </div>
+              <div data-id="list-short__tool-6" data-type="frame" style="display:flex;flex-direction:column;gap:4px;padding:11px 14px;background-color:var(--color-layer2);border-width:0 0 1px 0;border-style:solid;border-color:var(--color-line)">
+                <span data-id="list-short__tool-6-name" data-type="text" style="font-family:var(--font-mono);font-size:13px;font-weight:600">http_request</span>
+                <p data-id="list-short__tool-6-desc" data-type="text" style="font-size:12px;line-height:1.45;color:var(--color-muted)">带鉴权头发起一次 HTTP 请求</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        
+      </div>
+    </div>
+  </div>
 </section></body>
 </html>

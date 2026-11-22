@@ -702,14 +702,18 @@ function ServerRow(props: {
 }
 
 /**
- * Bottom reserve for the measured tool list, in px. The session composer and
- * the page's own bottom padding sit below the list; without this the last row
- * ends up flush against the edge or under the composer.
+ * Bottom reserve for the measured page height, in px. The session composer and
+ * the page's own bottom padding sit below the tab; without this the last rows
+ * of the detail pane end up under the composer.
  */
-const TOOL_LIST_BOTTOM_GAP = 56
+const PAGE_BOTTOM_GAP = 56
 
-/** Floor for the measured tool list, so it stays usable on a short window. */
-const TOOL_LIST_MIN_HEIGHT = 160
+/**
+ * Floor for the measured page height, in px. Below it the page outgrows the
+ * window and the document scrolls, which is how a very short window still
+ * reaches the pane instead of showing only the page header.
+ */
+const PAGE_MIN_HEIGHT = 320
 
 /** Display order of the three answers, weakest permission last. */
 const PERMISSIONS: readonly ToolPermission[] = ['allow', 'ask', 'deny']
@@ -789,36 +793,11 @@ function ServerDetail(props: {
   } = props
   const [toolQuery, setToolQuery] = React.useState('')
   const [expandedTools, setExpandedTools] = React.useState<ReadonlySet<string>>(() => new Set())
-  /**
-   * Measured cap for the tool list. The tab is document-flow, so no ancestor
-   * hands this page a height a flex ratio could use; measuring where the list
-   * starts is exact where a CSS constant would only guess.
-   */
-  const [listCap, setListCap] = React.useState<number | null>(null)
-  const listRef = React.useRef<HTMLDivElement | null>(null)
 
   React.useEffect(() => {
     setToolQuery('')
     setExpandedTools(new Set())
   }, [server?.id])
-
-  const fitToolList = React.useCallback((): void => {
-    const element = listRef.current
-    if (element === null || typeof window === 'undefined') return
-    const top = element.getBoundingClientRect().top
-    // Keep the last tool clear of whatever sits at the bottom of the window
-    // (the session composer, the page's own padding): a list that ends flush
-    // against the edge hides its final row.
-    const available = Math.floor(window.innerHeight - top - TOOL_LIST_BOTTOM_GAP)
-    setListCap(Math.max(TOOL_LIST_MIN_HEIGHT, available))
-  }, [])
-
-  React.useEffect(() => {
-    fitToolList()
-    if (typeof window === 'undefined') return undefined
-    window.addEventListener('resize', fitToolList)
-    return () => { window.removeEventListener('resize', fitToolList) }
-  }, [fitToolList, server?.id, server?.state, server?.tools, toolQuery, expandedTools])
 
   if (server === null) {
     return React.createElement(
@@ -1077,11 +1056,7 @@ function ServerDetail(props: {
             ? React.createElement('div', { className: 'mcp-toolsNoMatch' }, COPY.toolsNoMatch)
             : React.createElement(
               'div',
-              {
-                className: 'mcp-toolList',
-                ref: listRef,
-                style: listCap === null ? undefined : { maxHeight: `${String(listCap)}px` },
-              },
+              { className: 'mcp-toolList' },
               ...filteredTools.map((tool: McpToolSummary, index) => {
                 const paramSummary = formatParameterSummary(tool.parameters)
                 const expanded = expandedTools.has(tool.name)
@@ -1882,9 +1857,36 @@ function ListPage(props: {
     { id: 'off', label: COPY.filterOff },
   ]
 
+  /**
+   * The tab hands this page no height, so a flex ratio has nothing to divide:
+   * measuring from the page's own top edge to the bottom of the window is the
+   * only exact height available. Filling that height makes the detail pane the
+   * one scroll region of the right column — head, fields and tool list travel
+   * together — and the page itself never scrolls.
+   */
+  const pageRef = React.useRef<HTMLDivElement | null>(null)
+  const [pageHeight, setPageHeight] = React.useState<number | null>(null)
+
+  React.useEffect(() => {
+    const fit = (): void => {
+      const element = pageRef.current
+      if (element === null || typeof window === 'undefined') return
+      const top = element.getBoundingClientRect().top
+      setPageHeight(Math.max(PAGE_MIN_HEIGHT, Math.floor(window.innerHeight - top - PAGE_BOTTOM_GAP)))
+    }
+    fit()
+    if (typeof window === 'undefined') return undefined
+    window.addEventListener('resize', fit)
+    return () => { window.removeEventListener('resize', fit) }
+  }, [])
+
   return React.createElement(
     'div',
-    { className: 'mcp-page' },
+    {
+      className: 'mcp-page',
+      ref: pageRef,
+      style: pageHeight === null ? undefined : { height: `${String(pageHeight)}px` },
+    },
     React.createElement('style', null, MCP_MANAGER_CSS),
     React.createElement(
       'div',
@@ -2706,12 +2708,13 @@ export const MCP_MANAGER_CSS = `
 .mcp-masterTools .mcp-chip { height: 26px; padding: 0 9px; font-size: 11.5px; }
 .mcp-masterTools .mcp-updated { margin: 0 0 0 auto; }
 /*
- * This page sits in a document-flow tab (like the skills and usage pages), so
- * no ancestor hands it a height: a flex ratio cannot bound the tool list here.
- * The list therefore gets a viewport-relative cap instead of a fixed 360px —
- * it still grows with the window, and it always has a scrollbar of its own.
+ * The page fills the window from its own top edge (measured in ListPage), so
+ * this pane is the one scroll region of the right column: the head, the field
+ * cards and the tool list travel together, and the tool list is never a window
+ * of its own height. The extra bottom padding keeps the last row off the pane's
+ * edge once it is scrolled to the end.
  */
-.mcp-detailPane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 18px 22px; background: var(--dsw-alias-bg-layer-1); }
+.mcp-detailPane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 18px 22px 26px; background: var(--dsw-alias-bg-layer-1); }
 .mcp-row { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .mcp-row:hover { border-color: var(--dsw-alias-label-secondary); }
 .mcp-row[data-active="true"] { border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 1px var(--dsw-alias-brand-primary); }
@@ -2735,7 +2738,13 @@ export const MCP_MANAGER_CSS = `
 .mcp-switch[data-on="true"] { background: var(--dsw-alias-state-success-primary); }
 .mcp-switch[data-on="true"]::after { transform: translateX(16px); }
 .mcp-switch:disabled { opacity: 0.5; cursor: default; }
-.mcp-detail { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+/*
+ * The detail column is one tall block: nothing inside it shrinks to fit the
+ * pane, so the pane scrolls and the tool list keeps its full height. A flex
+ * child with a zero min-height ancestor would be squeezed into a window again,
+ * which is why this chain carries flex-shrink: 0 at every level.
+ */
+.mcp-detail { display: flex; flex-direction: column; flex: 0 0 auto; gap: 14px; }
 .mcp-detailEmpty, .mcp-noMatch, .mcp-loading { color: var(--dsw-alias-label-secondary); font-size: 12.5px; padding: 20px 4px; }
 .mcp-detailHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .mcp-detailTitle { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -2750,31 +2759,21 @@ export const MCP_MANAGER_CSS = `
 .mcp-authText { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .mcp-authTitle { font-weight: 700; color: var(--dsw-alias-state-warn-primary); }
 .mcp-authBody { font-size: 12px; color: var(--dsw-alias-state-warn-primary); }
-.mcp-fields, .mcp-toolList { display: flex; flex-direction: column; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; overflow: hidden; background: var(--dsw-alias-bg-layer-1); }
+.mcp-fields, .mcp-toolList { display: flex; flex-direction: column; flex: 0 0 auto; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; overflow: hidden; background: var(--dsw-alias-bg-layer-1); }
 .mcp-field { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 11px 14px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
 .mcp-field--soft { background: var(--dsw-alias-bg-layer-2); }
 .mcp-field--last, .mcp-tool:last-child { border-bottom: 0; }
 .mcp-fieldLabel { flex: none; font-size: 12px; font-weight: 650; color: var(--dsw-alias-label-secondary); }
 .mcp-fieldValue { text-align: right; font-size: 13px; overflow-wrap: anywhere; }
-.mcp-tools { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.mcp-tools { display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; }
 .mcp-toolsHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .mcp-toolsTitle { font-size: 13.5px; font-weight: 700; }
 .mcp-toolsHint { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .mcp-toolSearch { width: 100%; height: 34px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12.5px; }
 .mcp-toolSearch:focus-visible { outline: none; border-color: var(--dsw-alias-brand-primary); }
-/* Grows with the window instead of sitting at a fixed 360px, and scrolls on its
- * own; the search box above it stays put. */
-.mcp-toolList { max-height: clamp(220px, calc(100vh - 520px), 880px); overflow: auto; overscroll-behavior: contain; }
-/*
- * Tail gap after the last tool. A pseudo-element rather than padding: the page
- * is border-box, so padding would shorten the visible list by the same amount
- * all the time, while this only extends how far the list scrolls.
- */
-.mcp-toolList::after { content: ''; display: block; flex: 0 0 100px; }
 .mcp-toolsNoMatch { padding: 18px 14px; border: 0.5px dashed var(--dsw-alias-border-l2); border-radius: 12px; color: var(--dsw-alias-label-secondary); font-size: 12.5px; text-align: center; background: var(--dsw-alias-bg-layer-2); }
 .mcp-tool { display: flex; flex-direction: column; gap: 4px; padding: 11px 14px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
 .mcp-tool--soft { background: var(--dsw-alias-bg-layer-2); }
-/* The tail gap would otherwise expose the last row's own rule. */
 .mcp-tool:last-child { border-bottom: none; }
 .mcp-toolName { font-size: 13px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 /* The name and its permission control share one line, so a long tool name
