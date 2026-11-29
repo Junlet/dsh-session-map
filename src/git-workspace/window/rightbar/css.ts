@@ -175,18 +175,21 @@ export const RIGHTBAR_CSS = `
 .dgw-rb__status {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 22px;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  min-height: 22px;
   flex: 0 0 auto;
-  padding: 0 10px;
+  padding: 3px 10px;
   border-top: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-secondary);
   font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
 }
-.dgw-rb__status > span { overflow: hidden; text-overflow: ellipsis; }
+.dgw-rb__status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 窄档：提交面板搬进抽屉，抽屉里的提交面板占满剩余高度。 */
+.dgw-rb__main { position: relative; }
+.dgw-rb__commitDrawerBody { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.dgw-rb__commitDrawerBody > .dgw-commit { flex: 1 1 auto; min-height: 0; }
 .dgw-rb__empty {
   flex: 1 1 auto;
   display: flex;
@@ -258,4 +261,26 @@ export const RIGHTBAR_CSS = `
 .dgw-rb .dgw-commitForm .dgw-spacer { flex: 1 1 100%; height: 0; }
 .dgw-rb .dgw-commitForm .dgw-meta { margin-left: auto; }
 .dgw-rb .dgw-commitForm .dgw-textarea { min-height: 52px; max-height: 120px; }
+
+/* 触屏：顶部动作与抽屉按钮抬到 32px，仓库名与状态条换行，整页不再藏着任何只在悬停时出现的按钮。 */
+@media (hover: none), (pointer: coarse) {
+  .dgw-rb__tool { height: 32px; padding: 0 8px; }
+  .dgw-rb__textBtn { height: 32px; padding: 0 10px; }
+  .dgw-rb__chip { font-size: 11.5px; }
+  .dgw-rb__drawerHead { min-height: 40px; }
+  .dgw-rb .dgw-rowMenu { opacity: 1; width: 28px; height: 28px; }
+  .dgw-rb .dgw-row { height: 36px; }
+  .dgw-rb .dgw-changeRow { height: 32px; }
+  .dgw-rb .dgw-splitter,
+  .dgw-rb__vsplit,
+  .dgw-rb__splitter,
+  .dgw-rb__detailsSplit { display: none; }
+  .dgw-rb .dgw-searchInput,
+  .dgw-rb .dgw-input,
+  .dgw-rb .dgw-select,
+  .dgw-rb .dgw-textarea { font-size: 16px; }
+  .dgw-rb .dgw-btn, .dgw-rb .dgw-leadBtn, .dgw-rb .dgw-retry { min-height: 34px; }
+  .dgw-rb .dgw-loadMore { min-height: 40px; }
+  .dgw-rb .dgw-modal .dgw-btn { min-height: 36px; }
+}
 `

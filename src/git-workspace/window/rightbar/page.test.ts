@@ -204,6 +204,8 @@ function makeModel(overrides: Partial<GitRightbarModel> = {}): GitRightbarModel 
 }
 
 describe('GitRightbarLayout', () => {
+  // 页面把样式表内联在标记里：结构断言先去掉它，否则类名会从 CSS 里命中。
+  const bodyOnly = (markup: string): string => markup.replace(/<style>[\s\S]*?<\/style>/g, '')
   it('renders the full wide page', () => {
     const markup = renderToStaticMarkup(React.createElement(GitRightbarLayout, {
       size: { width: 1_200, height: 900 },
@@ -254,6 +256,49 @@ describe('GitRightbarLayout', () => {
     expect(markup).toContain('>提交详情</button>')
     // The words are in the DOM but the compact class hides them visually.
     expect(markup).toContain('class="dgw-rb__top dgw-rb__top--compact"')
+  })
+
+  it('moves the commit panel into a drawer when the pane is too narrow for both', () => {
+    const markup = bodyOnly(renderToStaticMarkup(React.createElement(GitRightbarLayout, {
+      size: { width: 560, height: 700 },
+      workspaceLabel: 'dsh-session-map',
+      model: makeModel(),
+      onFullscreen: noop,
+      onClose: noop,
+    })))
+    expect(markup).toContain('data-commit="drawer"')
+    expect(markup).toContain('dgw-rb__commitDrawerBody')
+    expect(markup).toContain('>变更</span>')
+    expect(markup).toContain('>收起</button>')
+    expect(markup).not.toContain('dgw-rb__commitCol')
+    // 日志区的分支树分隔条还在（560 仍显示分支树），提交面板自己的分隔条不在。
+    expect(markup).not.toContain('拖动调整提交面板宽度')
+  })
+
+  it('keeps the commit panel beside the diff when the pane is wide enough', () => {
+    const markup = bodyOnly(renderToStaticMarkup(React.createElement(GitRightbarLayout, {
+      size: { width: 700, height: 700 },
+      workspaceLabel: 'dsh-session-map',
+      model: makeModel(),
+      onFullscreen: noop,
+      onClose: noop,
+    })))
+    expect(markup).toContain('data-commit="aside"')
+    expect(markup).toContain('dgw-rb__commitCol')
+    expect(markup).toContain('class="dgw-rb__vsplit"')
+    expect(markup).not.toContain('dgw-rb__commitDrawerBody')
+  })
+
+  it('keeps the size readout out of the status bar', () => {
+    const markup = bodyOnly(renderToStaticMarkup(React.createElement(GitRightbarLayout, {
+      size: { width: 700, height: 700 },
+      workspaceLabel: 'dsh-session-map',
+      model: makeModel(),
+      onFullscreen: noop,
+      onClose: noop,
+    })))
+    expect(markup).not.toMatch(/\d{3,4}×\d{3,4}/)
+    expect(markup).toContain('并排')
   })
 
   it('renders the empty states', () => {

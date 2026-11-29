@@ -141,6 +141,40 @@ describe('Git panel shell', () => {
   })
 })
 
+describe('Git panel pane modes', () => {
+  const Panel = createGitPanel(runtime)
+  // 面板把样式表内联在标记里：结构断言要先去掉它，否则类名会从 CSS 里命中。
+  const bodyOnly = (markup: string): string => markup.replace(/<style>[\s\S]*?<\/style>/g, '')
+
+  it('keeps three panes on a wide panel', () => {
+    const markup = bodyOnly(renderToStaticMarkup(React.createElement(Panel, { ...props, width: 1200 })))
+    expect(markup).toContain('data-panes="three"')
+    expect(markup.match(/class="dgw-splitter"/g)).toHaveLength(2)
+    expect(markup).toContain('dgw-treeCol')
+    expect(markup).toContain('dgw-detailCol')
+    expect(markup).not.toContain('dgw-leadBtn')
+  })
+
+  it('moves the commit detail into a drawer on a mid-width panel', () => {
+    const markup = bodyOnly(renderToStaticMarkup(React.createElement(Panel, { ...props, width: 600 })))
+    expect(markup).toContain('data-panes="two"')
+    expect(markup).toContain('dgw-treeCol')
+    expect(markup).not.toContain('dgw-detailCol')
+    expect(markup).not.toContain('class="dgw-splitter"')
+  })
+
+  it('keeps only the commit list on a narrow panel', () => {
+    const markup = bodyOnly(renderToStaticMarkup(React.createElement(Panel, { ...props, width: 390 })))
+    expect(markup).toContain('data-panes="one"')
+    expect(markup).toContain('data-compact="true"')
+    expect(markup).not.toContain('dgw-treeCol')
+    expect(markup).not.toContain('dgw-detailCol')
+    expect(markup).not.toContain('class="dgw-splitter"')
+    // 分支树由列表工具行里的按钮打开。
+    expect(markup).toContain('dgw-leadBtn')
+  })
+})
+
 describe('BranchTree', () => {
   it('renders the HEAD section and both ref groups', () => {
     const markup = renderToStaticMarkup(React.createElement(BranchTree, {

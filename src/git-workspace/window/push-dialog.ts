@@ -7,6 +7,9 @@
 import * as React from 'react'
 import type { CommitDetail, FileChange, PushPreview } from '../git-types'
 import { FileIcon, FolderIcon, ChevronIcon, CloseIcon } from './icons'
+import { pushPaneMode } from './push-layout'
+import { useElementWidth } from '../../ui/measure'
+import { useCoarsePointer } from '../../ui/pointer'
 
 /** Props for the push preview. */
 export interface PushDialogProps {
@@ -26,6 +29,10 @@ export interface PushDialogProps {
   readonly onForce: (force: boolean) => void
   readonly onPush: () => void
   readonly onCancel: () => void
+  /**
+   * 对话框宽度的指定值，只给测试与排版审计用；宿主不会传它。
+   */
+  readonly width?: number
 }
 
 /** Render one push-preview row's stat summary. */
@@ -182,6 +189,10 @@ export function PushDialog(props: PushDialogProps): React.ReactElement {
   const [layout, setLayout] = React.useState<PushLayout>(() => readPushLayout())
   const layoutRef = React.useRef(layout)
   layoutRef.current = layout
+  // 对话框宽度决定单列还是两块并排；手指输入下提交列表改用逐条勾选。
+  const measured = useElementWidth(props.width)
+  const stacked = pushPaneMode(measured.width) === 'stacked'
+  const coarse = useCoarsePointer()
   const drag = React.useRef<{ readonly kind: 'left' | 'message'; readonly start: number; readonly base: number } | null>(null)
 
   React.useEffect(() => {
@@ -292,6 +303,11 @@ export function PushDialog(props: PushDialogProps): React.ReactElement {
   }
 
   const onCommitClick = (oid: string, event: React.MouseEvent): void => {
+    // 触屏没有 Ctrl / Shift：点按就是把这一条加进或移出所选集合。
+    if (coarse) {
+      toggleCommit(oid)
+      return
+    }
     if (event.shiftKey) selectRange(oid)
     else if (event.ctrlKey || event.metaKey) toggleCommit(oid)
     else selectSingle(oid)
@@ -323,12 +339,149 @@ export function PushDialog(props: PushDialogProps): React.ReactElement {
     : fullMessage
   const commitAuthor = singleDetail?.author ?? selectedCommit?.author ?? null
 
+  const commitRows = (props.preview?.commits ?? []).map(commit => React.createElement(
+    'div',
+    {
+      className: 'dgw-pushCommit' + (selectedOids.has(commit.oid) ? ' dgw-pushCommit--active' : ''),
+      key: commit.oid,
+      title: coarse ? '点按切换这个提交是否推送' : `${commit.subject}（Ctrl 点选、Shift 连选）`,
+      onClick: (event: React.MouseEvent) => onCommitClick(commit.oid, event),
+    },
+    coarse
+      ? React.createElement('span', {
+        className: 'dgw-checkbox',
+        'data-checked': selectedOids.has(commit.oid) ? 'true' : 'false',
+        'aria-hidden': true,
+      }, selectedOids.has(commit.oid) ? '✓' : '')
+      : null,
+    React.createElement('span', { className: 'dgw-pushSubject' }, commit.subject),
+    React.createElement('span', { className: 'dgw-meta' }, commit.author.name),
+  ))
+
+  const leftPane = React.createElement(
+    'div',
+    stacked
+      ? { className: 'dgw-pushLeft dgw-pushLeft--stacked' }
+      : { className: 'dgw-pushLeft', style: { width: layout.left, flexBasis: layout.left } },
+    React.createElement('div', {
+      className: 'dgw-pushMapping' + (selectedOids.size === 0 ? ' dgw-pushMapping--active' : ''),
+      onClick: showAll,
+      title: '查看全部待推送文件',
+    },
+    React.createElement('button', {
+      className: 'dgw-pushBranchToggle',
+      type: 'button',
+      'data-open': commitsOpen,
+      'aria-label': commitsOpen ? '收起提交列表' : '展开提交列表',
+      onClick: (event: React.MouseEvent) => {
+        event.stopPropagation()
+        setCommitsOpen(open => !open)
+      },
+    }, React.createElement(ChevronIcon, { size: 12 })),
+    React.createElement('span', { className: 'dgw-pushMappingText' },
+      `${props.branch} → ${target}`,
+      createsUpstream ? '（将建立上游跟踪）' : '',
+    ),
+    React.createElement('span', { className: 'dgw-meta' }, `${props.preview?.commits.length ?? 0} 个提交`),
+    ),
+    coarse
+      ? React.createElement('div', { className: 'dgw-pushHint' }, '点按提交逐条选择；点「映射行」回到全部变更')
+      : null,
+    createsUpstream
+      ? React.createElement('div', { className: 'dgw-pushEmpty' }, '当前分支还没有上游，无法预览待推送提交')
+      : commitsOpen
+        ? React.createElement('div', { className: 'dgw-pushCommits' }, ...commitRows)
+        : null,
+    props.preview !== null && props.preview.truncated
+      ? React.createElement('div', { className: 'dgw-meta' }, '提交较多，仅显示最近 100 条')
+      : null,
+  )
+
+  const filesSection = React.createElement(
+    'div',
+    { className: 'dgw-pushFilesSection' },
+    React.createElement('div', { className: 'dgw-pushSectionHead' }, filesTitle),
+    selectionLoading
+      ? React.createElement('div', { className: 'dgw-pushEmpty' }, '正在读取提交文件…')
+      : detailError === null
+        ? React.createElement('div', { className: 'dgw-pushFiles' }, ...renderPreviewFolder(fileTree, 0))
+        : React.createElement('div', { className: 'dgw-inlineError' }, detailError),
+  )
+
+  const messageSection = singleOid === null
+    ? null
+    : React.createElement(
+      'div',
+      stacked
+        ? { className: 'dgw-pushMessage dgw-pushMessage--stacked' }
+        : { className: 'dgw-pushMessage', style: { height: layout.message, flexBasis: layout.message } },
+      React.createElement('div', { className: 'dgw-pushSectionHead' }, '提交信息'),
+      detailLoading.has(singleOid)
+        ? React.createElement('div', { className: 'dgw-pushEmpty' }, '正在读取提交信息…')
+        : React.createElement(
+          React.Fragment,
+          null,
+          React.createElement('div', { className: 'dgw-pushMessageHead' }, selectedSubject),
+          bodyText === ''
+            ? null
+            : React.createElement('div', { className: 'dgw-pushMessageBody' }, bodyText),
+          React.createElement('div', { className: 'dgw-pushMessageMeta' },
+            singleDetail?.shortOid ?? singleOid.slice(0, 7),
+            commitAuthor === null ? '' : ` 作者 ${commitAuthor.name} <${commitAuthor.email}>`,
+            commitAuthor === null ? '' : `, ${formatCommitDate(commitAuthor.date)}`,
+          ),
+        ),
+    )
+
+  const body = props.preview === null || props.loading
+    ? null
+    : stacked
+      ? React.createElement(
+        'div',
+        { className: 'dgw-pushBody dgw-pushBody--stacked' },
+        leftPane,
+        filesSection,
+        messageSection,
+      )
+      : React.createElement(
+        'div',
+        { className: 'dgw-pushBody' },
+        leftPane,
+        React.createElement('div', {
+          className: 'dgw-pushVSplit',
+          role: 'separator',
+          'aria-orientation': 'vertical',
+          title: '拖动调整左右宽度',
+          onPointerDown: (event: React.PointerEvent) => startDrag('left', event),
+        }),
+        React.createElement(
+          'div',
+          { className: 'dgw-pushRight' },
+          filesSection,
+          singleOid === null
+            ? null
+            : React.createElement('div', {
+              className: 'dgw-pushHSplit',
+              role: 'separator',
+              'aria-orientation': 'horizontal',
+              title: '拖动调整提交信息高度',
+              onPointerDown: (event: React.PointerEvent) => startDrag('message', event),
+            }),
+          messageSection,
+        ),
+      )
+
   return React.createElement(
     'div',
     { className: 'dgw-modalBackdrop' },
     React.createElement(
       'div',
-      { className: 'dgw-modal dgw-pushModal', role: 'dialog', 'aria-label': '推送当前分支' },
+      {
+        className: 'dgw-modal dgw-pushModal' + (stacked ? ' dgw-pushModal--stacked' : ''),
+        role: 'dialog',
+        'aria-label': '推送当前分支',
+        ref: measured.ref,
+      },
       React.createElement(
         'div',
         { className: 'dgw-pushTitle' },
@@ -348,110 +501,7 @@ export function PushDialog(props: PushDialogProps): React.ReactElement {
       props.error === null
         ? null
         : React.createElement('div', { className: 'dgw-inlineError' }, props.error),
-      props.preview === null || props.loading
-        ? null
-        : React.createElement(
-          'div',
-          { className: 'dgw-pushBody' },
-          React.createElement(
-            'div',
-            { className: 'dgw-pushLeft', style: { width: layout.left, flexBasis: layout.left } },
-            React.createElement('div', {
-              className: 'dgw-pushMapping' + (selectedOids.size === 0 ? ' dgw-pushMapping--active' : ''),
-              onClick: showAll,
-              title: '查看全部待推送文件',
-            },
-            React.createElement('button', {
-              className: 'dgw-pushBranchToggle',
-              type: 'button',
-              'data-open': commitsOpen,
-              'aria-label': commitsOpen ? '收起提交列表' : '展开提交列表',
-              onClick: (event: React.MouseEvent) => {
-                event.stopPropagation()
-                setCommitsOpen(open => !open)
-              },
-            }, React.createElement(ChevronIcon, { size: 12 })),
-            React.createElement('span', { className: 'dgw-pushMappingText' },
-              `${props.branch} → ${target}`,
-              createsUpstream ? '（将建立上游跟踪）' : '',
-            ),
-            React.createElement('span', { className: 'dgw-meta' }, `${props.preview.commits.length} 个提交`),
-            ),
-            createsUpstream
-              ? React.createElement('div', { className: 'dgw-pushEmpty' }, '当前分支还没有上游，无法预览待推送提交')
-              : commitsOpen
-                ? React.createElement('div', { className: 'dgw-pushCommits' },
-                  ...props.preview.commits.map(commit => React.createElement(
-                    'div',
-                    {
-                      className: 'dgw-pushCommit' + (selectedOids.has(commit.oid) ? ' dgw-pushCommit--active' : ''),
-                      key: commit.oid,
-                      title: `${commit.subject}（Ctrl 点选、Shift 连选）`,
-                      onClick: (event: React.MouseEvent) => onCommitClick(commit.oid, event),
-                    },
-                    React.createElement('span', { className: 'dgw-pushSubject' }, commit.subject),
-                    React.createElement('span', { className: 'dgw-meta' }, commit.author.name),
-                  )),
-                )
-                : null,
-            props.preview.truncated
-              ? React.createElement('div', { className: 'dgw-meta' }, '提交较多，仅显示最近 100 条')
-              : null,
-          ),
-          React.createElement('div', {
-            className: 'dgw-pushVSplit',
-            role: 'separator',
-            'aria-orientation': 'vertical',
-            title: '拖动调整左右宽度',
-            onPointerDown: (event: React.PointerEvent) => startDrag('left', event),
-          }),
-          React.createElement(
-            'div',
-            { className: 'dgw-pushRight' },
-            React.createElement('div', { className: 'dgw-pushSectionHead' }, filesTitle),
-            selectionLoading
-              ? React.createElement('div', { className: 'dgw-pushEmpty' }, '正在读取提交文件…')
-              : detailError === null
-                ? React.createElement('div', { className: 'dgw-pushFiles' },
-                  ...renderPreviewFolder(fileTree, 0),
-                )
-                : React.createElement('div', { className: 'dgw-inlineError' }, detailError),
-            singleOid === null
-              ? null
-              : React.createElement('div', {
-                className: 'dgw-pushHSplit',
-                role: 'separator',
-                'aria-orientation': 'horizontal',
-                title: '拖动调整提交信息高度',
-                onPointerDown: (event: React.PointerEvent) => startDrag('message', event),
-              }),
-            singleOid === null
-              ? null
-              : React.createElement('div', {
-                className: 'dgw-pushMessage',
-                style: { height: layout.message, flexBasis: layout.message },
-              },
-                React.createElement('div', { className: 'dgw-pushSectionHead' }, '提交信息'),
-                singleOid !== null && detailLoading.has(singleOid)
-                  ? React.createElement('div', { className: 'dgw-pushEmpty' }, '正在读取提交信息…')
-                  : React.createElement(
-                    React.Fragment,
-                    null,
-                    React.createElement('div', { className: 'dgw-pushMessageHead' },
-                      selectedSubject,
-                    ),
-                    bodyText === ''
-                      ? null
-                      : React.createElement('div', { className: 'dgw-pushMessageBody' }, bodyText),
-                    React.createElement('div', { className: 'dgw-pushMessageMeta' },
-                      singleDetail?.shortOid ?? singleOid.slice(0, 7),
-                      commitAuthor === null ? '' : ` 作者 ${commitAuthor.name} <${commitAuthor.email}>`,
-                      commitAuthor === null ? '' : `, ${formatCommitDate(commitAuthor.date)}`,
-                    ),
-                  ),
-              ),
-          ),
-        ),
+      body,
       React.createElement(
         'div',
         { className: 'dgw-pushFooter' },

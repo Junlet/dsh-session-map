@@ -473,6 +473,10 @@ export interface LogListProps {
   readonly onRevert: (oid: string) => void
   readonly onReset: (oid: string) => void
   readonly onTagCreate: (oid: string) => void
+  /**
+   * 列表工具行开头的内容。窄屏下工具窗口用在这里放“分支”按钮，把分支树开成抽屉。
+   */
+  readonly leading?: React.ReactNode
 }
 
 /** Lane palette; the gutter is an SVG so colour comes from here, not CSS. */
@@ -657,6 +661,7 @@ export function LogList(props: LogListProps): React.ReactElement {
     React.createElement(
       'div',
       { className: 'dgw-listHead' },
+      props.leading,
       props.branchLabel === null
         ? null
         : React.createElement('span', { className: 'dgw-chip' },

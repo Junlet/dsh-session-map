@@ -22,6 +22,8 @@ import { CommitPane } from './commit'
 import { ConsolePane } from './console'
 import { CSS } from './css'
 import { GitPanelIcon, FetchIcon, PushIcon, RefreshIcon } from './icons'
+import { gitHeaderMode, logPaneMode, type LogPaneMode } from './log-layout'
+import { useElementWidth } from '../../ui/measure'
 import {
   GitApiError,
   isAbortError,
@@ -60,6 +62,10 @@ export interface SessionsSnapshotLike {
 export interface GitPanelProps {
   readonly useWorkspaces: <T>(selector: (state: WorkspaceSnapshotLike) => T) => T
   readonly useSessions: <T>(selector: (state: SessionsSnapshotLike) => T) => T
+  /**
+   * 面板宽度的指定值，只给测试与排版审计用；宿主不会传它，正常运行时按真实测量。
+   */
+  readonly width?: number
 }
 
 /** Read one browser-local string. */
@@ -215,6 +221,12 @@ export function createGitPanel(runtime: GitWindowApi): (props: GitPanelProps) =>
     const [logColumns, setLogColumns] = React.useState<LogColumns>(() => readLogColumns())
     const logColumnsRef = React.useRef(logColumns)
     logColumnsRef.current = logColumns
+    // 面板宽度决定日志页的栏数与头部密度，不跟视口走。
+    const measured = useElementWidth(props.width)
+    const paneMode: LogPaneMode = logPaneMode(measured.width)
+    const compactHeader = gitHeaderMode(measured.width) === 'compact'
+    // 窄档里分支树与提交详情各自占满面板，同一时刻只开一个。
+    const [overlay, setOverlay] = React.useState<'tree' | 'detail' | null>(null)
     const columnDrag = React.useRef<{ readonly kind: 'tree' | 'detail'; readonly startX: number; readonly base: number } | null>(null)
 
     React.useEffect(() => {
@@ -891,16 +903,72 @@ export function createGitPanel(runtime: GitWindowApi): (props: GitPanelProps) =>
           : '工作树干净',
       ].filter((part): part is string => part !== null).join('  ·  ')
 
+    // 分支树与提交详情在宽窄两档里是同一份元素：宽档并排，窄档搬进抽屉。
+    const branchTree = React.createElement(BranchTree, {
+      head: head ?? { oid: null, branch: null, detached: false, unborn: false, upstream: null, operation: 'none' },
+      branches,
+      selectedRef: branchFilter,
+      // 窄档里分支树是抽屉：选完一个分支就还回列表。
+      onSelect: (ref: string | null) => {
+        selectBranch(ref)
+        setOverlay(null)
+      },
+      onCheckout: (ref: string) => { void checkoutBranch(ref) },
+      onCreateBranch: (start?: string) => openBranchDialog({ kind: 'create', ...(start === undefined ? {} : { start }) }, ''),
+      onRenameBranch: (name: string) => openBranchDialog({ kind: 'rename', branch: name }, name),
+      onDeleteBranch: (name: string) => openBranchDialog({ kind: 'delete', branch: name }, ''),
+      onMergeBranch: (ref: string) => { if (workspaceId !== null) void runSimple({ kind: 'merge', workspaceId, ref }) },
+      onRebaseBranch: (ref: string) => { if (workspaceId !== null) void runSimple({ kind: 'rebase', workspaceId, onto: ref }) },
+      onDeleteTag: (name: string) => {
+        setTagDeleteTarget(name)
+        setTagDeleteError(null)
+      },
+      onForcePush: (name: string) => {
+        setForcePushTarget(name)
+        setForcePushError(null)
+      },
+    })
+    const commitDetailPane = React.createElement(DetailPane, {
+      detail,
+      loading: detailLoading,
+      selectedFile,
+      diff,
+      diffLoading,
+      onSelectFile: selectedOids.length > 1 ? selectMergedFile : setSelectedFile,
+      ...(mergedFiles === null ? {} : { mergedFiles, selectedCount: selectedOids.length }),
+    })
+    const openLogDrawer = (kind: 'tree' | 'detail', title: string): React.ReactElement =>
+      React.createElement(
+        'div',
+        { className: 'dgw-drawer' },
+        React.createElement(
+          'div',
+          { className: 'dgw-drawerHead' },
+          React.createElement('button', {
+            className: 'dgw-backBtn',
+            type: 'button',
+            onClick: () => { setOverlay(null) },
+          }, '← 返回'),
+          React.createElement('span', { className: 'dgw-drawerTitle' }, title),
+        ),
+        React.createElement('div', { className: 'dgw-drawerBody' }, kind === 'tree' ? branchTree : commitDetailPane),
+      )
+
     return React.createElement(
       'div',
-      { className: 'dgw' },
+      {
+        className: 'dgw',
+        ref: measured.ref,
+        'data-compact': compactHeader ? 'true' : 'false',
+        'data-panes': paneMode,
+      },
       React.createElement('style', null, CSS),
       React.createElement(
         'div',
         { className: 'dgw-head' },
         React.createElement('span', { className: 'dgw-brand' },
           React.createElement(GitPanelIcon, { size: 16, active: true }),
-          React.createElement('span', null, 'Git'),
+          compactHeader ? null : React.createElement('span', null, 'Git'),
         ),
         items.length === 0
           ? null
@@ -915,7 +983,7 @@ export function createGitPanel(runtime: GitWindowApi): (props: GitPanelProps) =>
             ...items.map(item => React.createElement('option', { key: item.workspaceId, value: item.workspaceId }, item.title || item.path)),
           ),
         React.createElement('span', { className: 'dgw-spacer' }),
-        status === null ? null : React.createElement('span', { className: 'dgw-status' }, status),
+        compactHeader || status === null ? null : React.createElement('span', { className: 'dgw-status' }, status),
         React.createElement('button', {
           className: 'dgw-iconBtn',
           type: 'button',
@@ -957,21 +1025,21 @@ export function createGitPanel(runtime: GitWindowApi): (props: GitPanelProps) =>
           type: 'button',
           role: 'tab',
           'aria-selected': tab === 'commit',
-          onClick: () => setTab('commit'),
+          onClick: () => { setTab('commit'); setOverlay(null) },
         }, '提交'),
         React.createElement('button', {
           className: tab === 'log' ? 'dgw-tab dgw-tab--active' : 'dgw-tab',
           type: 'button',
           role: 'tab',
           'aria-selected': tab === 'log',
-          onClick: () => setTab('log'),
+          onClick: () => { setTab('log'); setOverlay(null) },
         }, '日志'),
         React.createElement('button', {
           className: tab === 'console' ? 'dgw-tab dgw-tab--active' : 'dgw-tab',
           type: 'button',
           role: 'tab',
           'aria-selected': tab === 'console',
-          onClick: () => setTab('console'),
+          onClick: () => { setTab('console'); setOverlay(null) },
         }, '控制台'),
       ),
       React.createElement(ErrorBanner, { error: banner, onRetry: retry }),
@@ -1000,37 +1068,22 @@ export function createGitPanel(runtime: GitWindowApi): (props: GitPanelProps) =>
                 : React.createElement(
                   'div',
                   { className: 'dgw-logLayout' },
-                React.createElement(
-                  'div',
-                  { className: 'dgw-treeCol', style: { width: logColumns.tree, flexBasis: logColumns.tree } },
-                  React.createElement(BranchTree, {
-                  head: head ?? { oid: null, branch: null, detached: false, unborn: false, upstream: null, operation: 'none' },
-                  branches,
-                  selectedRef: branchFilter,
-                  onSelect: selectBranch,
-                  onCheckout: (ref: string) => { void checkoutBranch(ref) },
-                  onCreateBranch: (start?: string) => openBranchDialog({ kind: 'create', ...(start === undefined ? {} : { start }) }, ''),
-                  onRenameBranch: (name: string) => openBranchDialog({ kind: 'rename', branch: name }, name),
-                  onDeleteBranch: (name: string) => openBranchDialog({ kind: 'delete', branch: name }, ''),
-                  onMergeBranch: (ref: string) => { if (workspaceId !== null) void runSimple({ kind: 'merge', workspaceId, ref }) },
-                  onRebaseBranch: (ref: string) => { if (workspaceId !== null) void runSimple({ kind: 'rebase', workspaceId, onto: ref }) },
-                  onDeleteTag: (name: string) => {
-                    setTagDeleteTarget(name)
-                    setTagDeleteError(null)
-                  },
-                  onForcePush: (name: string) => {
-                    setForcePushTarget(name)
-                    setForcePushError(null)
-                  },
-                }),
-                ),
-                React.createElement('div', {
-                  className: 'dgw-splitter',
-                  role: 'separator',
-                  'aria-orientation': 'vertical',
-                  title: '拖动调整分支树宽度',
-                  onPointerDown: (event: React.PointerEvent) => startColumnDrag('tree', event),
-                }),
+                paneMode === 'one'
+                  ? null
+                  : React.createElement(
+                    'div',
+                    { className: 'dgw-treeCol', style: { width: logColumns.tree, flexBasis: logColumns.tree } },
+                    branchTree,
+                  ),
+                paneMode === 'three'
+                  ? React.createElement('div', {
+                    className: 'dgw-splitter',
+                    role: 'separator',
+                    'aria-orientation': 'vertical',
+                    title: '拖动调整分支树宽度',
+                    onPointerDown: (event: React.PointerEvent) => startColumnDrag('tree', event),
+                  })
+                  : null,
                 React.createElement(LogList, {
                   commits: log.commits,
                   graph,
@@ -1040,7 +1093,17 @@ export function createGitPanel(runtime: GitWindowApi): (props: GitPanelProps) =>
                   query: queryInput,
                   loading: logLoading,
                   hasMore: log.hasMore,
-                  onSelect: (oid: string) => setSelectedHash(oid),
+                  leading: paneMode === 'one'
+                    ? React.createElement('button', {
+                      className: 'dgw-leadBtn',
+                      type: 'button',
+                      onClick: () => { setOverlay('tree') },
+                    }, '分支')
+                    : undefined,
+                  onSelect: (oid: string) => {
+                    setSelectedHash(oid)
+                    if (paneMode !== 'three') setOverlay('detail')
+                  },
                   onQueryChange: setQueryInput,
                   onClearBranch: () => setBranchFilter(null),
                   onLoadMore: loadMore,
@@ -1057,26 +1120,28 @@ export function createGitPanel(runtime: GitWindowApi): (props: GitPanelProps) =>
                     setTagError(null)
                   },
                 }),
-                React.createElement('div', {
-                  className: 'dgw-splitter',
-                  role: 'separator',
-                  'aria-orientation': 'vertical',
-                  title: '拖动调整提交详情宽度',
-                  onPointerDown: (event: React.PointerEvent) => startColumnDrag('detail', event),
-                }),
-                React.createElement(
-                  'div',
-                  { className: 'dgw-detailCol', style: { width: logColumns.detail, flexBasis: logColumns.detail } },
-                React.createElement(DetailPane, {
-                  detail,
-                  loading: detailLoading,
-                  selectedFile,
-                  diff,
-                  diffLoading,
-                  onSelectFile: selectedOids.length > 1 ? selectMergedFile : setSelectedFile,
-                  ...(mergedFiles === null ? {} : { mergedFiles, selectedCount: selectedOids.length }),
-                }),
-                ),
+                paneMode === 'three'
+                  ? React.createElement('div', {
+                    className: 'dgw-splitter',
+                    role: 'separator',
+                    'aria-orientation': 'vertical',
+                    title: '拖动调整提交详情宽度',
+                    onPointerDown: (event: React.PointerEvent) => startColumnDrag('detail', event),
+                  })
+                  : null,
+                paneMode === 'three'
+                  ? React.createElement(
+                    'div',
+                    { className: 'dgw-detailCol', style: { width: logColumns.detail, flexBasis: logColumns.detail } },
+                    commitDetailPane,
+                  )
+                  : null,
+                paneMode !== 'three' && overlay === 'detail'
+                  ? openLogDrawer('detail', '提交详情')
+                  : null,
+                paneMode === 'one' && overlay === 'tree'
+                  ? openLogDrawer('tree', '分支')
+                  : null,
               ),
           ),
       snapshot === null

@@ -31,6 +31,7 @@ import { RIGHTBAR_CSS } from './css'
 import type { GitRightbarModel } from './model'
 import { jobStatusLabel } from './model'
 import { COMMIT_WIDTH_MIN } from './prefs'
+import { RIGHTBAR_COMMIT_SIDE_MIN } from '../../../ui/breakpoints'
 import { UpdateDialog, readUpdateMode, writeUpdateMode, type UpdateMode } from '../update-dialog'
 import { PushDialog } from '../push-dialog'
 import type { PushPreview } from '../../git-types'
@@ -49,6 +50,10 @@ const EMPTY_HEAD: HeadState = {
 const BRANCHES_MIN_WIDTH = 520
 /** Width at which the commit-details column fits beside the list. */
 const DETAILS_MIN_WIDTH = 800
+/**
+ * 提交面板与差异并排的最小宽度（提交面板 280 + 分隔 6 + 差异 330）。比这窄时提交面板改成覆盖同款抽屉，差异占满整行。
+ */
+const COMMIT_SIDE_MIN_WIDTH = RIGHTBAR_COMMIT_SIDE_MIN
 
 /** Props for {@link GitRightbarLayout}. */
 export interface GitRightbarLayoutProps {
@@ -294,6 +299,8 @@ export function GitRightbarLayout(props: GitRightbarLayoutProps): React.ReactEle
   const logHeight = Math.min(model.logHeight, Math.max(160, height - 220))
   const showBranches = width >= BRANCHES_MIN_WIDTH
   const showDetails = width >= DETAILS_MIN_WIDTH
+  /** 提交面板挤在差异左边时会窄到只剩一行字：窄了改成抽屉。 */
+  const commitAside = width >= COMMIT_SIDE_MIN_WIDTH
 
   const [drag, setDrag] = React.useState<{ readonly kind: 'log' | 'commit' | 'logTree' | 'logDetail'; readonly start: number; readonly base: number } | null>(null)
   const [dragValue, setDragValue] = React.useState<number | null>(null)
@@ -552,7 +559,7 @@ export function GitRightbarLayout(props: GitRightbarLayoutProps): React.ReactEle
     model.snapshot === null
       ? null
       : React.createElement('span', null, `${head.branch ?? (head.detached ? 'HEAD 已分离' : 'HEAD')} · 更新于 ${formatWhen(new Date(model.snapshot.takenAt).toISOString())}`),
-    React.createElement('span', null, `${width}×${height} · ${model.diffMode === 'side' ? '并排' : '统一'}`),
+    React.createElement('span', null, model.diffMode === 'side' ? '并排' : '统一'),
   )
 
   const logHead = React.createElement(
@@ -675,23 +682,24 @@ export function GitRightbarLayout(props: GitRightbarLayoutProps): React.ReactEle
       ),
     )
   } else {
+    const commitPane = model.snapshot === null
+      ? null
+      : React.createElement(CommitPane, {
+        runtime: model.runtime,
+        workspaceId: model.workspaceId ?? '',
+        snapshot: model.snapshot,
+        onChanged: model.actions.changesChanged,
+        groupByDirectory: true,
+        collapsibleSections: true,
+        selectedKey: model.target !== null && model.target.kind === 'change' ? `${model.target.group}:${model.target.path}` : null,
+        onSelect: model.actions.selectChange,
+      })
     body = React.createElement(React.Fragment, null,
       React.createElement('div', { className: 'dgw-rb__main' },
-        commitOpen
-          ? React.createElement('div', { className: 'dgw-rb__commitCol', style: { width: effectiveCommitWidth + 'px' } },
-            React.createElement(CommitPane, {
-              runtime: model.runtime,
-              workspaceId: model.workspaceId ?? '',
-              snapshot: model.snapshot,
-              onChanged: model.actions.changesChanged,
-              groupByDirectory: true,
-              collapsibleSections: true,
-              selectedKey: model.target !== null && model.target.kind === 'change' ? `${model.target.group}:${model.target.path}` : null,
-              onSelect: model.actions.selectChange,
-            }),
-          )
+        commitOpen && commitAside
+          ? React.createElement('div', { className: 'dgw-rb__commitCol', style: { width: effectiveCommitWidth + 'px' } }, commitPane)
           : null,
-        commitOpen
+        commitOpen && commitAside
           ? React.createElement('div', {
             className: 'dgw-rb__vsplit',
             title: '拖动调整提交面板宽度',
@@ -713,6 +721,16 @@ export function GitRightbarLayout(props: GitRightbarLayoutProps): React.ReactEle
             }),
           ),
         ),
+        commitOpen && !commitAside
+          ? React.createElement('div', { className: 'dgw-rb__drawer' },
+            React.createElement('div', { className: 'dgw-rb__drawerHead' },
+              React.createElement('span', { className: 'dgw-log-title' }, '变更'),
+              React.createElement('span', { className: 'dgw-spacer' }),
+              textButton('commit-close', '收起', '收起提交面板', model.actions.toggleCommitPanel),
+            ),
+            React.createElement('div', { className: 'dgw-rb__commitDrawerBody' }, commitPane),
+          )
+          : null,
       ),
       React.createElement('div', {
         className: 'dgw-rb__splitter',
@@ -728,7 +746,11 @@ export function GitRightbarLayout(props: GitRightbarLayoutProps): React.ReactEle
 
   return React.createElement(
     'div',
-    { className: 'dgw dgw-rb' },
+    {
+      className: 'dgw dgw-rb',
+      'data-compact': compactToolbar ? 'true' : 'false',
+      'data-commit': commitAside ? 'aside' : 'drawer',
+    },
     React.createElement('style', null, CSS + RIGHTBAR_CSS),
     toolbar,
     React.createElement(ErrorBanner, { error: model.banner, onRetry: model.actions.retry }),
