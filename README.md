@@ -105,7 +105,13 @@ dsh plugin --profile web add github:xiguazhiPrince/dsh-session-map
 
 装完**重启该 profile 的进程并刷新页面**，插件才会加载（profile 的 bundle 列表在启动时读取）。profile 名要已经存在于 `$DSH_HOME/profiles` 下；想新建可以先用模板派生：`dsh myweb --from-default-profile web`。
 
-> **版本提醒**：npm 上最新是 **0.9.0**——Conversation → MCP 管理、用量统计、引用文件预览选中文本、Git 工具窗口、技能页、指令页与 BTW 都已上架。GitHub main 可能比 npm 领先若干提交，想第一时间试新功能再从 GitHub 装。
+> **版本提醒**：npm 上最新是 **0.10.0**——手机与触屏适配、Conversation → MCP 管理、用量统计、引用文件预览选中文本、Git 工具窗口、技能页、指令页与 BTW 都已上架。GitHub main 可能比 npm 领先若干提交，想第一时间试新功能再从 GitHub 装。
+
+## 手机与触屏
+
+九块界面都按面板实际宽度分档，不假设桌面宽度：会话图谱的工具栏在窄面板折成两行、开关收进 `⋯`；Git 日志页在窄档把提交详情与分支树依次收进覆盖抽屉；推送预览改成整屏单列；MCP 页在窄档让列表与详情二选一，详情顶部有「返回列表」；指令页把预览叠到列表上方；热力图在触屏上不再缩格子，改成横向滚动。触屏上没有悬停，行内操作改为常显，文本输入统一 16px（否则 iOS 聚焦会放大整页），5–6px 的分隔条直接隐藏。画布支持单指平移、双指捏合与双击缩放。
+
+细分档阈值、触屏规则与验证办法见 [界面视觉规范](docs/ui-visual-spec.md#移动端与触屏)；跑 `pnpm audit:mobile` 可以在无头浏览器里按 320 → 1440 六档宽度量一遍真实排版。
 
 ## 本地开发
 
@@ -114,6 +120,7 @@ pnpm install
 pnpm build      # 产出 lib/index.js 与 lib/client.js
 pnpm typecheck
 pnpm test
+pnpm audit:mobile   # 可选：无头浏览器按六档宽度量排版（需要本机 Chrome 或 Edge）
 ```
 
 改了 `src/` 记得先 `pnpm build` 再提交——`lib/` 也是仓库内容的一部分。更深入的功能规格与安全设计见 [docs](docs)；界面约定见 [界面视觉规范](docs/ui-visual-spec.md)。
