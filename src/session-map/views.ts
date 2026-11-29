@@ -42,7 +42,21 @@ import {
 import { useFlag, withMember, type Flag } from './flags'
 import { clampNumber, errorText, formatCount, formatMs } from './format'
 import { currentForkParents, refreshSessionForks, subscribeSessionForks } from './forks'
+import {
+  doubleTapView,
+  isDoubleTap,
+  pinchView,
+  pointerCenter,
+  pointerDistance,
+  TAP_SLOP,
+  type CanvasPoint,
+  type PinchStart,
+} from './gesture'
+import { mapToolbarMode } from './layout'
 import { loadSessionCreatedAt } from './lineage'
+import { MAP_COMPACT_MIN } from '../ui/breakpoints'
+import { useElementWidth } from '../ui/measure'
+import { useCoarsePointer } from '../ui/pointer'
 
 // The toolbar's keyboard glyph. A dynamic package carries no icon library, so
 // the shape is drawn inline.
@@ -140,6 +154,10 @@ export interface ProjectionReader {
 export interface SessionViewProps {
   /** Session this seat is drawing. */
   readonly sessionId: string
+  /**
+   * 面板宽度的指定值，只给测试与排版审计用：服务端渲染没有布局，按这个宽度输出窄屏结构。宿主不会传它。
+   */
+  readonly width?: number
   useSessions<Selected>(select: (state: SessionListState) => Selected): Selected
   useWorkspaces<Selected>(select: (state: WorkspaceListState) => Selected): Selected
   useSession<Selected>(select: (state: SessionState) => Selected): Selected
@@ -249,12 +267,28 @@ interface ViewState {
   readonly y: number
 }
 
-/** One in-flight pan, anchored at the pointer and at the translation it started from. */
-interface DragState {
+/** 一次进行中的平移：锚在按下的手指与当时的平移量上。 */
+interface PanStart {
+  /** 发起这次平移的手指 id：其余手指移动时不动平移。 */
+  readonly pointerId: number
   readonly pointerX: number
   readonly pointerY: number
   readonly x: number
   readonly y: number
+}
+
+/** 画布正在跟踪的一根手指：窗口坐标用于平移，面板坐标用于手势。 */
+interface TrackedPointer {
+  readonly clientX: number
+  readonly clientY: number
+  readonly panelX: number
+  readonly panelY: number
+}
+
+/** 捏合读的两根手指，换算成距离与中点。 */
+interface PinchPoints {
+  readonly distance: number
+  readonly center: CanvasPoint
 }
 
 /** The panel's inner box, in pixels. */
@@ -684,9 +718,15 @@ function followMapIntoNextSession(runtime: SessionMapRuntime): void {
  */
 export function SidebarOverviewBody(props: SessionViewProps): React.ReactElement {
   const data = useOverview(props)
+  const measured = useElementWidth(props.width)
+  const compact = measured.width < MAP_COMPACT_MIN
   return React.createElement(
     'div',
-    { className: 'dsv-ov dsv-ov--panel' },
+    {
+      className: 'dsv-ov dsv-ov--panel',
+      ref: measured.ref,
+      'data-compact': compact ? 'true' : 'false',
+    },
     overviewHead(data, 'sidebar.right.pane.tab · 由动态 Cordis 插件注册'),
     overviewGrid(data),
     overviewFoot(data, props.sessionId),
@@ -701,6 +741,8 @@ export function SidebarOverviewBody(props: SessionViewProps): React.ReactElement
 export function createOverviewTab(runtime: SessionMapRuntime): (props: SessionViewProps) => React.ReactElement {
   function OverviewTab(props: SessionViewProps): React.ReactElement {
     const data = useOverview(props)
+    const measured = useElementWidth(props.width)
+    const compact = measured.width < MAP_COMPACT_MIN
     const [error, setError] = React.useState<string | null>(null)
     const onClick = (): void => {
       try {
@@ -712,7 +754,11 @@ export function createOverviewTab(runtime: SessionMapRuntime): (props: SessionVi
     }
     return React.createElement(
       'div',
-      { className: 'dsv-ov' },
+      {
+        className: 'dsv-ov',
+        ref: measured.ref,
+        'data-compact': compact ? 'true' : 'false',
+      },
       overviewHead(data, '对话视图；同样的内容可在右侧栏作为独立标签页打开'),
       overviewGrid(data),
       React.createElement(
@@ -954,14 +1000,30 @@ export function createMapView(
     const [expandedRuns, setExpandedRuns] = useFlag(flags.expandedRuns)
     const [hideSubagents, setHideSubagents] = useFlag(flags.hideSubagents)
     const [view, setView] = React.useState<ViewState>({ zoom: BASE_ZOOM, x: PAD, y: PAD })
-    const [drag, setDrag] = React.useState<DragState | null>(null)
+    const [pan, setPan] = React.useState<PanStart | null>(null)
     const [placed, setPlaced] = React.useState(false)
     const [menuTargetId, setMenuTargetId] = React.useState<string | null>(null)
     const [helpOpen, setHelpOpen] = React.useState(false)
+    const [moreOpen, setMoreOpen] = React.useState(false)
     const [error, setError] = React.useState<string | null>(null)
     const [turnMessages, setTurnMessages] = React.useState<Readonly<Record<string, readonly TurnMessage[]>>>({})
     const [outlineRetry, setOutlineRetry] = React.useState(0)
     const panelRef = React.useRef<HTMLDivElement | null>(null)
+    // 面板宽度：工具条与内边距按它分档，不跟视口走。
+    const measured = useElementWidth(props.width)
+    const compact = mapToolbarMode(measured.width) === 'compact'
+    // 触屏上帮助文案换成手指手势，热区与浮层位置也按它调整。
+    const coarse = useCoarsePointer()
+    // 每根按下的手指：面板坐标给捏合与双击，窗口坐标给平移。
+    const pointers = React.useRef(new Map<number, TrackedPointer>())
+    const pinch = React.useRef<PinchStart | null>(null)
+    // 一次按下里第一个人移动过的最大距离：超过 TAP_SLOP 就不是点按。
+    const moved = React.useRef(0)
+    // 拖动或捏合结束后紧跟的那次 click 要吞掉，否则会顺手打开节点菜单。
+    const suppressClick = React.useRef(false)
+    const lastTap = React.useRef<{ readonly time: number; readonly point: CanvasPoint } | null>(null)
+    // 一次捏合是否发生过：它结束时按手势处理，不当成点按。
+    const pinchHandled = React.useRef(false)
     // Session ids whose outline read this mount already asked for, so a read
     // that cannot produce the key is not retried on every render.
     const outlineRequested = React.useRef(new Set<string>())
@@ -1288,18 +1350,35 @@ export function createMapView(
       setExpandedRuns(new Set())
     }
 
+    // 两根手指换成的距离与中点；不足两根时为 null。
+    const pinchPoints = (): PinchPoints | null => {
+      const entries = [...pointers.current.values()]
+      const first = entries[0]
+      const second = entries[1]
+      if (first === undefined || second === undefined) return null
+      const a: CanvasPoint = { x: first.panelX, y: first.panelY }
+      const b: CanvasPoint = { x: second.panelX, y: second.panelY }
+      return { distance: pointerDistance(a, b), center: pointerCenter(a, b) }
+    }
+
     const onPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
       const target: EventTarget = event.target
-      if (target instanceof Element && target.closest('[data-dsm-hit]') !== null) return
+      const onHit = target instanceof Element && target.closest('[data-dsm-hit]') !== null
       // A press on the canvas dismisses the popovers before it becomes a pan,
       // the same way a click outside a menu closes it.
       if (menuTargetId !== null) setMenuTargetId(null)
       if (helpOpen) setHelpOpen(false)
-      // Cancelling the default here stops the browser from beginning a native
-      // text selection for this drag. Presses that start on a target returned
-      // above, so their click behavior is untouched.
-      event.preventDefault()
+      if (moreOpen) setMoreOpen(false)
+      // 上一次拖动吞掉的那次 click 只吞一次：这次按下之后恢复正常。
+      suppressClick.current = false
       const element = event.currentTarget
+      const rect = element.getBoundingClientRect()
+      pointers.current.set(event.pointerId, {
+        clientX: event.clientX,
+        clientY: event.clientY,
+        panelX: event.clientX - rect.left,
+        panelY: event.clientY - rect.top,
+      })
       if (typeof element.setPointerCapture === 'function') {
         try {
           element.setPointerCapture(event.pointerId)
@@ -1308,20 +1387,102 @@ export function createMapView(
           // throws, and panning still works while the pointer stays inside.
         }
       }
-      setDrag({ pointerX: event.clientX, pointerY: event.clientY, x: view.x, y: view.y })
+      if (pointers.current.size >= 2) {
+        // 第二根手指落下：这次不平移，从当前两指位置开始捏合。
+        const points = pinchPoints()
+        pinchHandled.current = true
+        setPan(null)
+        if (points !== null) pinch.current = { distance: points.distance, center: points.center, view }
+        event.preventDefault()
+        return
+      }
+      if (onHit) return
+      // Cancelling the default here stops the browser from beginning a native
+      // text selection for this drag. Presses that start on a target returned
+      // above, so their click behavior is untouched.
+      event.preventDefault()
+      moved.current = 0
+      setPan({ pointerId: event.pointerId, pointerX: event.clientX, pointerY: event.clientY, x: view.x, y: view.y })
     }
 
     const onPointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
-      if (drag === null) return
-      setView({
-        zoom: view.zoom,
-        x: drag.x + (event.clientX - drag.pointerX),
-        y: drag.y + (event.clientY - drag.pointerY),
+      const tracked = pointers.current.get(event.pointerId)
+      if (tracked === undefined) return
+      const rect = event.currentTarget.getBoundingClientRect()
+      pointers.current.set(event.pointerId, {
+        clientX: event.clientX,
+        clientY: event.clientY,
+        panelX: event.clientX - rect.left,
+        panelY: event.clientY - rect.top,
       })
+      if (pan !== null && event.pointerId === pan.pointerId) {
+        moved.current = Math.max(
+          moved.current,
+          Math.hypot(event.clientX - pan.pointerX, event.clientY - pan.pointerY),
+        )
+        const start = pan
+        setView(previous => ({
+          zoom: previous.zoom,
+          x: start.x + (event.clientX - start.pointerX),
+          y: start.y + (event.clientY - start.pointerY),
+        }))
+        return
+      }
+      const start = pinch.current
+      if (start === null) return
+      const points = pinchPoints()
+      if (points === null) return
+      setView(pinchView(start, points.center, points.distance))
     }
 
-    const onPointerEnd = (): void => {
-      if (drag !== null) setDrag(null)
+    const onPointerEnd = (event: React.PointerEvent<HTMLDivElement>): void => {
+      if (!pointers.current.delete(event.pointerId)) return
+      if (pointers.current.size < 2) pinch.current = null
+      const element = event.currentTarget
+      if (pointers.current.size === 0) {
+        if (typeof element.releasePointerCapture === 'function') {
+          try {
+            element.releasePointerCapture(event.pointerId)
+          } catch {
+            // Already released by the browser; nothing to give back.
+          }
+        }
+        if (pinchHandled.current) {
+          suppressClick.current = true
+          pinchHandled.current = false
+        } else if (moved.current > TAP_SLOP) {
+          suppressClick.current = true
+        } else if (pan !== null) {
+          // 点按空画布：可能是双击的第二下。
+          const rect = element.getBoundingClientRect()
+          const point: CanvasPoint = { x: event.clientX - rect.left, y: event.clientY - rect.top }
+          const now = Date.now()
+          if (isDoubleTap(lastTap.current, now, point)) {
+            lastTap.current = null
+            setView(current => doubleTapView(current, point))
+          } else {
+            lastTap.current = { time: now, point }
+          }
+        }
+        moved.current = 0
+        setPan(null)
+        return
+      }
+      // 还剩一根手指：从它现在的位置重新开始平移，捏合收尾不会跳一下。
+      const remaining = [...pointers.current.entries()][0]
+      if (remaining === undefined) return
+      const [id, tracked] = remaining
+      moved.current = 0
+      setPan({ pointerId: id, pointerX: tracked.clientX, pointerY: tracked.clientY, x: view.x, y: view.y })
+    }
+
+    const onPointerCancel = (): void => {
+      pointers.current.clear()
+      pinch.current = null
+      pinchHandled.current = false
+      moved.current = 0
+      suppressClick.current = true
+      setPan(null)
     }
 
     const openHere = (): void => {
@@ -1412,6 +1573,27 @@ export function createMapView(
       )
     }
 
+    // 鼠标与手指的操作提示各一套：触屏上没有滚轮，双击则是缩放。
+    const helpRows = coarse
+      ? [
+        helpRow('单指拖动', '平移画布'),
+        helpRow('双指捏合', '缩放'),
+        helpRow('双击空白处', '放大；再双击回到 100%'),
+        helpRow('点按轮次节点', '打开该轮操作菜单'),
+        helpRow('点按会话标签 / 会话头', '打开该会话操作菜单'),
+        helpRow('点按 +N 条输入', '展开折叠的直链'),
+      ]
+      : [
+        helpRow('滚轮', '上下平移画布'),
+        helpRow('Shift + 滚轮', '左右平移画布'),
+        helpRow('Ctrl / ⌘ + 滚轮', '缩放'),
+        helpRow('拖动空白处', '平移画布'),
+        helpRow('双击空白处', '放大；再双击回到 100%'),
+        helpRow('点击轮次节点', '打开该轮操作菜单'),
+        helpRow('点击会话标签 / 会话头', '打开该会话操作菜单'),
+        helpRow('点击 +N 条输入', '展开折叠的直链'),
+      ]
+
     const help = React.createElement(
       'span',
       { className: 'dsm__help' },
@@ -1429,17 +1611,7 @@ export function createMapView(
         KEYBOARD_GLYPH,
       ),
       helpOpen
-        ? React.createElement(
-          'div',
-          { className: 'dsm__helpPanel' },
-          helpRow('滚轮', '上下平移画布'),
-          helpRow('Shift + 滚轮', '左右平移画布'),
-          helpRow('Ctrl / ⌘ + 滚轮', '缩放'),
-          helpRow('拖动空白处', '平移画布'),
-          helpRow('点击轮次节点', '打开该轮操作菜单'),
-          helpRow('点击会话标签 / 会话头', '打开该会话操作菜单'),
-          helpRow('点击 +N 条输入', '展开折叠的直链'),
-        )
+        ? React.createElement('div', { className: 'dsm__helpPanel' }, ...helpRows)
         : null,
     )
 
@@ -1499,85 +1671,207 @@ export function createMapView(
           )
           : null
 
-    const bar = React.createElement(
-      'div',
-      { className: 'dsm__bar' },
-      React.createElement('span', { className: 'dsm__title' }, '会话图谱'),
-      React.createElement(
-        'span',
-        { className: 'dsm__meta' },
-        String(graph.sessionCount) + ' 个会话 · ' + String(graph.turnCount) + ' 个轮次 · '
-        + String(graph.treeCount) + ' 棵树'
-        // The toolbar's own scale: BASE_ZOOM reads as 100%.
-        + ' · ' + String(Math.round(view.zoom / BASE_ZOOM * 100)) + '%',
-      ),
-      React.createElement('span', { className: 'dsm__spacer' }),
-      showRightbarButton
-        ? React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: openHere }, '在右侧栏打开')
-        : null,
-      React.createElement(
-        'span',
-        { className: 'dsm__seg', role: 'group', 'aria-label': '画布范围' },
-        segmentOption(
-          '当前会话树',
-          scope === 'current',
-          '只画当前会话所在的那棵会话树：父链、与它并列的分支，以及它们的后代',
-          () => { setScope('current') },
-        ),
-        segmentOption('全部会话', scope === 'all', '铺开列表里的全部会话', () => { setScope('all') }),
-      ),
-      React.createElement(
-        'span',
-        { className: 'dsm__seg', role: 'group', 'aria-label': '树的生长方向' },
-        segmentOption(
-          '竖向',
-          direction === 'vertical',
-          '会话树自上而下：子轮次在父轮次下方，分叉在两侧展开',
-          () => { setDirection('vertical') },
-        ),
-        segmentOption('横向', direction === 'horizontal', '会话树自左向右：子轮次在父轮次右侧', () => {
-          setDirection('horizontal')
-        }),
-      ),
-      scopeFallback
-        ? React.createElement('span', { className: 'dsm__note' }, '当前会话不在列表里，已显示全部会话')
-        : null,
-      React.createElement(
-        'label',
-        {
-          className: 'dsm__toggle',
-          title: '直链超过 ' + String(RUN_FOLD_MIN) + ' 条输入时折叠中间段；点击画布上的 +N 条输入可展开',
-        },
-        React.createElement('input', {
-          type: 'checkbox',
-          checked: foldRuns,
-          onChange: toggleFoldRuns,
-        }),
-        '折叠长直链',
-      ),
-      React.createElement(
-        'label',
-        { className: 'dsm__toggle' },
-        React.createElement('input', {
-          type: 'checkbox',
-          checked: hideSubagents,
-          onChange: event => { setHideSubagents(event.currentTarget.checked) },
-        }),
-        '隐藏子代理会话',
-      ),
-      React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: () => { zoomBy(1 / 1.25) } }, '−'),
-      React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: () => { zoomBy(1.25) } }, '+'),
-      React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: focusCurrent }, '定位当前'),
-      React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: fit }, '适应窗口'),
-      React.createElement('button', {
-        type: 'button',
-        className: 'dsm__btn',
-        onClick: () => { zoomBy(BASE_ZOOM / view.zoom) },
-      }, '100%'),
-      help,
-      outlineNotice,
-      error === null ? null : React.createElement('span', { className: 'dsm__error' }, error),
+    // The toolbar's own scale: BASE_ZOOM reads as 100%.
+    const zoomPercent = String(Math.round(view.zoom / BASE_ZOOM * 100)) + '%'
+    const titleNode = React.createElement('span', { className: 'dsm__title' }, '会话图谱')
+    const metaNode = React.createElement(
+      'span',
+      { className: 'dsm__meta' },
+      String(graph.sessionCount) + ' 个会话 · ' + String(graph.turnCount) + ' 个轮次 · '
+      + String(graph.treeCount) + ' 棵树 · ' + zoomPercent,
     )
+    const scopeSeg = React.createElement(
+      'span',
+      { className: 'dsm__seg', role: 'group', 'aria-label': '画布范围' },
+      segmentOption(
+        '当前会话树',
+        scope === 'current',
+        '只画当前会话所在的那棵会话树：父链、与它并列的分支，以及它们的后代',
+        () => { setScope('current') },
+      ),
+      segmentOption('全部会话', scope === 'all', '铺开列表里的全部会话', () => { setScope('all') }),
+    )
+    const directionSeg = React.createElement(
+      'span',
+      { className: 'dsm__seg', role: 'group', 'aria-label': '树的生长方向' },
+      segmentOption(
+        '竖向',
+        direction === 'vertical',
+        '会话树自上而下：子轮次在父轮次下方，分叉在两侧展开',
+        () => { setDirection('vertical') },
+      ),
+      segmentOption('横向', direction === 'horizontal', '会话树自左向右：子轮次在父轮次右侧', () => {
+        setDirection('horizontal')
+      }),
+    )
+    const scopeFallbackNote = scopeFallback
+      ? React.createElement('span', { className: 'dsm__note' }, '当前会话不在列表里，已显示全部会话')
+      : null
+    const foldToggle = React.createElement(
+      'label',
+      {
+        className: 'dsm__toggle',
+        title: '直链超过 ' + String(RUN_FOLD_MIN) + ' 条输入时折叠中间段；点击画布上的 +N 条输入可展开',
+      },
+      React.createElement('input', {
+        type: 'checkbox',
+        checked: foldRuns,
+        onChange: toggleFoldRuns,
+      }),
+      '折叠长直链',
+    )
+    const subagentToggle = React.createElement(
+      'label',
+      { className: 'dsm__toggle' },
+      React.createElement('input', {
+        type: 'checkbox',
+        checked: hideSubagents,
+        onChange: event => { setHideSubagents(event.currentTarget.checked) },
+      }),
+      '隐藏子代理会话',
+    )
+    const zoomOutButton = React.createElement('button', {
+      type: 'button',
+      className: 'dsm__btn',
+      'aria-label': '缩小',
+      title: '缩小',
+      onClick: () => { zoomBy(1 / 1.25) },
+    }, '−')
+    const zoomInButton = React.createElement('button', {
+      type: 'button',
+      className: 'dsm__btn',
+      'aria-label': '放大',
+      title: '放大',
+      onClick: () => { zoomBy(1.25) },
+    }, '+')
+    const focusButton = React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: focusCurrent }, '定位当前')
+    const fitButton = React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: fit }, '适应窗口')
+    const resetButton = React.createElement('button', {
+      type: 'button',
+      className: 'dsm__btn',
+      title: '缩放回到 100%',
+      onClick: () => { zoomBy(BASE_ZOOM / view.zoom) },
+    }, '100%')
+    const rightbarButton = showRightbarButton
+      ? React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: openHere }, '在右侧栏打开')
+      : null
+    const errorNote = error === null ? null : React.createElement('span', { className: 'dsm__error' }, error)
+
+    // 紧凑档的一行一个按钮：选完就收起面板。
+    const popoverButton = (key: string, label: string, onClick: () => void): React.ReactElement =>
+      React.createElement('button', {
+        key,
+        type: 'button',
+        className: 'dsm__popoverBtn',
+        onClick: () => {
+          onClick()
+          setMoreOpen(false)
+        },
+      }, label)
+
+    const compactBar = React.createElement(
+      'div',
+      { className: 'dsm__bar dsm__bar--compact' },
+      React.createElement(
+        'div',
+        { className: 'dsm__barRow' },
+        titleNode,
+        metaNode,
+        React.createElement('span', { className: 'dsm__spacer' }),
+        React.createElement(
+          'span',
+          { className: 'dsm__more' },
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              className: 'dsm__btn dsm__moreBtn',
+              'data-open': moreOpen ? 'true' : 'false',
+              title: '更多操作',
+              'aria-label': '更多操作',
+              'aria-expanded': moreOpen ? 'true' : 'false',
+              onClick: () => {
+                setMoreOpen(!moreOpen)
+                if (helpOpen) setHelpOpen(false)
+              },
+            },
+            '⋯',
+          ),
+          moreOpen
+            ? React.createElement(
+              'div',
+              { className: 'dsm__popover' },
+              popoverButton(
+                'direction-vertical',
+                direction === 'vertical' ? '方向：竖向 ✓' : '方向：竖向',
+                () => { setDirection('vertical') },
+              ),
+              popoverButton(
+                'direction-horizontal',
+                direction === 'horizontal' ? '方向：横向 ✓' : '方向：横向',
+                () => { setDirection('horizontal') },
+              ),
+              popoverButton('fold-runs', foldRuns ? '折叠长直链 ✓' : '折叠长直链', toggleFoldRuns),
+              popoverButton(
+                'hide-subagents',
+                hideSubagents ? '隐藏子代理会话 ✓' : '隐藏子代理会话',
+                () => { setHideSubagents(!hideSubagents) },
+              ),
+              popoverButton('focus', '定位当前', focusCurrent),
+              popoverButton('fit', '适应窗口', fit),
+              popoverButton('reset-zoom', '缩放回到 100%', () => { zoomBy(BASE_ZOOM / view.zoom) }),
+              showRightbarButton ? popoverButton('rightbar', '在右侧栏打开', openHere) : null,
+              scopeFallbackNote === null
+                ? null
+                : React.createElement('div', { className: 'dsm__popoverNote' }, '当前会话不在列表里，已显示全部会话'),
+              React.createElement('div', { className: 'dsm__popoverSep' }),
+              ...helpRows,
+            )
+            : null,
+        ),
+      ),
+      React.createElement(
+        'div',
+        { className: 'dsm__barRow' },
+        scopeSeg,
+        React.createElement('span', { className: 'dsm__zoom' },
+          zoomOutButton,
+          React.createElement('button', {
+            type: 'button',
+            className: 'dsm__btn dsm__zoomValue',
+            title: '缩放回到 100%',
+            onClick: () => { zoomBy(BASE_ZOOM / view.zoom) },
+          }, zoomPercent),
+          zoomInButton,
+        ),
+      ),
+      outlineNotice,
+      errorNote,
+    )
+
+    const bar = compact
+      ? compactBar
+      : React.createElement(
+        'div',
+        { className: 'dsm__bar' },
+        titleNode,
+        metaNode,
+        React.createElement('span', { className: 'dsm__spacer' }),
+        rightbarButton,
+        scopeSeg,
+        directionSeg,
+        scopeFallbackNote,
+        foldToggle,
+        subagentToggle,
+        zoomOutButton,
+        zoomInButton,
+        focusButton,
+        fitButton,
+        resetButton,
+        help,
+        outlineNotice,
+        errorNote,
+      )
 
     const stage = graph.nodes.length === 0
       ? React.createElement(
@@ -1628,7 +1922,11 @@ export function createMapView(
               height: MARKER_H + 'px',
             },
             title: '展开这条直链中间的 ' + String(marker.count) + ' 条用户输入',
-            onClick: () => { openRun(marker.runKey) },
+            // 拖动或捏合之后紧跟的那次点按不算点按：它可能落在胶囊上。
+            onClick: () => {
+              if (suppressClick.current) return
+              openRun(marker.runKey)
+            },
           },
           '+ ' + String(marker.count) + ' 条输入',
         )),
@@ -1683,7 +1981,11 @@ export function createMapView(
                 height: NODE_H + 'px',
               },
               title,
-              onClick: () => { setMenuTargetId(node.id) },
+              // 同上：平移或捏合结束后的那次点按不打开菜单。
+              onClick: () => {
+                if (suppressClick.current) return
+                setMenuTargetId(node.id)
+              },
             },
             node.isHead
               ? React.createElement(
@@ -1717,18 +2019,22 @@ export function createMapView(
 
     return React.createElement(
       'div',
-      { className: 'dsm' },
+      {
+        className: 'dsm',
+        ref: measured.ref,
+        'data-compact': compact ? 'true' : 'false',
+      },
       bar,
       React.createElement(
         'div',
         {
           className: 'dsm__panel',
-          'data-dragging': drag === null ? 'false' : 'true',
+          'data-dragging': pan === null ? 'false' : 'true',
           ref: panelRef,
           onPointerDown,
           onPointerMove,
           onPointerUp: onPointerEnd,
-          onPointerCancel: onPointerEnd,
+          onPointerCancel,
         },
         stage,
         menu,

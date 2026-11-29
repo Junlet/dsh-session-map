@@ -122,6 +122,59 @@ export const CSS = `
   font-size: 13px;
 }
 .dsm__bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* 窄面板：工具条折成两行，开关与次要动作收进 ⋯ 面板，画布因此多出一行高度。 */
+.dsm__bar--compact { flex-direction: column; align-items: stretch; gap: 8px; }
+.dsm__barRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.dsm__more { position: relative; display: inline-flex; }
+.dsm__moreBtn { min-width: 34px; padding: 5px 9px; font-size: 15px; line-height: 1; }
+.dsm__moreBtn[data-open='true'] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+.dsm__popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-sizing: border-box;
+  min-width: 208px;
+  max-width: min(264px, 72vw);
+  padding: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-overlay);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 22%);
+}
+.dsm__popoverBtn {
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  padding: 7px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dsm__popoverBtn:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-brand-primary); }
+.dsm__popoverNote { padding: 2px 10px 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; white-space: normal; }
+.dsm__popoverSep { height: 0.5px; margin: 4px 2px; background: var(--dsw-alias-border-l2); }
+.dsm__zoom { display: inline-flex; align-items: center; gap: 4px; }
+.dsm__zoomValue { min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; }
+.dsm[data-compact='true'] { padding: 12px 12px 18px; gap: 10px; }
+/* 手机上的画布高度跟着动态视口走：地址栏收起时不会留一条空白。 */
+.dsm[data-compact='true'] .dsm__panel {
+  height: clamp(320px, 62vh, 760px);
+  height: clamp(320px, 62dvh, 760px);
+  min-height: 320px;
+}
+.dsv-ov[data-compact='true'] { padding: 16px; gap: 14px; }
+.dsv-ov--panel[data-compact='true'] { padding: 12px; gap: 10px; }
+.dsv-ov[data-compact='true'] .dsv-ov__grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; }
+.dsv-ov[data-compact='true'] .dsv-ov__card { padding: 10px 12px; }
+.dsv-ov[data-compact='true'] .dsv-ov__cardValue { font-size: 18px; }
 .dsm__title { font-size: 15px; font-weight: 600; }
 .dsm__meta { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .dsm__error { color: var(--dsw-alias-state-error-primary); font-size: 11px; }
@@ -438,5 +491,19 @@ export const CSS = `
   justify-content: center;
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
+}
+
+/* 触屏：命中尺寸抬到 32px，弹出面板的行更高；鼠标上的密度保持不变。 */
+@media (hover: none), (pointer: coarse) {
+  .dsm__btn, .dsm__segBtn, .dsm__retry { min-height: 32px; }
+  .dsm__segBtn { padding: 5px 12px; }
+  .dsm__toggle { min-height: 32px; }
+  .dsm__toggle input { width: 16px; height: 16px; }
+  .dsm__menuItem { padding: 10px 10px; }
+  .dsm__popoverBtn { padding: 10px 12px; }
+  .dsm__marker { line-height: 24px; }
+  .dsv-ov__button { min-height: 36px; }
+  /* 输入框左侧的分支徽章给输入框留出宽度。 */
+  .dsm-git { max-width: 140px; font-size: 13px; }
 }
 `

@@ -59,12 +59,15 @@ function renderCanvas(
     readonly foldRuns?: boolean
     readonly projectionsBySession?: Readonly<Record<string, SessionProjectionSnapshot>>
     readonly sessions?: () => SessionEventsFace | undefined
+    /** 面板宽度的指定值：测试里用它渲染窄屏结构。 */
+    readonly width?: number
   } = {},
 ): string {
   const ids = summaries.map(item => item.id)
   const byId = Object.fromEntries(summaries.map(item => [item.id, item]))
   const props: SessionViewProps = {
     sessionId: 'root',
+    ...(options.width === undefined ? {} : { width: options.width }),
     useSessions: <Selected,>(select: (state: SessionListState) => Selected): Selected => (
       select({
         ids,
@@ -116,6 +119,30 @@ beforeEach(() => {
 afterEach(() => { console.error = originalError })
 
 describe('canvas rendering', () => {
+  it('keeps every toolbar control on one row on a wide panel', () => {
+    const html = renderCanvas([summary('root', [turn(1, 'r1')])], { width: 1200 })
+
+    expect(html).not.toContain('dsm__bar--compact')
+    expect(html).toContain('在右侧栏打开')
+    expect(html).toContain('折叠长直链')
+    expect(html).toContain('隐藏子代理会话')
+    expect(html).toContain('data-compact="false"')
+  })
+
+  it('collapses the toolbar into two rows on a narrow panel', () => {
+    const html = renderCanvas([summary('root', [turn(1, 'r1')])], { width: 390 })
+
+    expect(html).toContain('dsm__bar--compact')
+    expect(html).toContain('data-compact="true"')
+    expect(html).toContain('aria-label="更多操作"')
+    // 开关与次要动作进了 ⋯ 面板，默认收起。
+    expect(html).not.toContain('折叠长直链')
+    expect(html).not.toContain('在右侧栏打开')
+    // 范围切换与缩放留在第二行。
+    expect(html).toContain('aria-label="画布范围"')
+    expect(html).toContain('dsm__zoomValue')
+  })
+
   it('renders a shared trunk plus an empty Session head chip', () => {
     const html = renderCanvas([
       summary('root', [turn(1, 'r1'), turn(2, 'r2')]),
