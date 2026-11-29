@@ -500,4 +500,15 @@ const CSS = `
 .gw-status--error { border-color: var(--dsw-alias-state-error-primary); }
 .gw-status--error .gw-statusTitle { color: var(--dsw-alias-state-error-primary); }
 .gw-detail { margin: 2px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
+
+/* 手机上页面贴边，输入框与按钮抬到手指能点中的尺寸。 */
+@media (max-width: 600px) {
+  .gw-page { padding: 12px 16px calc(20px + env(safe-area-inset-bottom)); }
+}
+@media (hover: none), (pointer: coarse) {
+  .gw-input { font-size: 16px; }
+  .gw-btn { min-height: 36px; }
+  .gw-switch { width: 44px; height: 26px; }
+  .gw-switchThumb { width: 20px; height: 20px; }
+}
 `

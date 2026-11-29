@@ -12,6 +12,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import * as React from 'react'
 import { errorText } from '../session-map/format'
+import { mcpPaneMode } from './layout'
+import { useElementWidth, useFillHeight } from '../ui/measure'
 import {
   MCP_CLIENT_PACKAGE,
   MCP_DEFAULT_TIMEOUT_MS,
@@ -1780,7 +1782,7 @@ function UnmanagedBanner(props: {
 }
 
 /** Master-detail list page. */
-function ListPage(props: {
+export function ListPage(props: {
   readonly state: McpManagerState
   readonly selectedName: string | null
   readonly search: string
@@ -1809,6 +1811,14 @@ function ListPage(props: {
   readonly permBusy: boolean
   readonly onToolPermission: (server: McpServerView, tool: string, permission: ToolPermission) => void
   readonly onAllToolPermission: (server: McpServerView, permission: ToolPermission) => void
+  /**
+   * 窄档里详情页顶部的“返回列表”；宽档不渲染它。
+   */
+  readonly onBack?: (() => void) | undefined
+  /**
+   * 页面宽度的指定值，只给测试与排版审计用；宿主不会传它。
+   */
+  readonly width?: number
 }): React.ReactElement {
   const {
     state,
@@ -1859,12 +1869,18 @@ function ListPage(props: {
 
   /**
    * The tab hands this page no height, so a flex ratio has nothing to divide:
-   * measuring from the page's own top edge to the bottom of the window is the
-   * only exact height available. Filling that height makes the detail pane the
-   * one scroll region of the right column — head, fields and tool list travel
-   * together — and the page itself never scrolls.
+   * measuring from the page's own top edge to the bottom of the nearest scroll
+   * container is the only exact height available. Filling that height makes the
+   * detail pane the one scroll region of the right column — head, fields and
+   * tool list travel together — and the page itself never scrolls.
+   *
+   * 窄档只显示一栏，页面跟着外层的会话列滚动，不再自己占满一屏，以免出现嵌套滚动。
    */
-  const pageRef = React.useRef<HTMLDivElement | null>(null)
+  // 页面宽度决定主从两栏还是整页二选一，不跟视口走。
+  const measured = useElementWidth(props.width)
+  const mode = mcpPaneMode(measured.width)
+  const pageRef = measured.ref
+  const fillHeight = useFillHeight(measured.ref)
   const [pageHeight, setPageHeight] = React.useState<number | null>(null)
 
   React.useEffect(() => {
@@ -1878,14 +1894,37 @@ function ListPage(props: {
     if (typeof window === 'undefined') return undefined
     window.addEventListener('resize', fit)
     return () => { window.removeEventListener('resize', fit) }
-  }, [])
+  }, [pageRef])
+
+  const available = fillHeight ?? pageHeight
+  const height = mode === 'push' || available === null ? null : Math.max(PAGE_MIN_HEIGHT, available)
+  const detailNode = React.createElement(ServerDetail, {
+    server: selected,
+    oauthBusy,
+    actionBusy,
+    permBusy,
+    onEdit,
+    onDiagnose,
+    onDelete,
+    onLogin,
+    onReconnect: () => {
+      if (selected !== null) onReconnect(selected)
+    },
+    onToolPermission: (tool: string, permission: ToolPermission) => {
+      if (selected !== null) onToolPermission(selected, tool, permission)
+    },
+    onAllToolPermissions: (permission: ToolPermission) => {
+      if (selected !== null) onAllToolPermission(selected, permission)
+    },
+  })
 
   return React.createElement(
     'div',
     {
-      className: 'mcp-page',
+      className: 'mcp-page' + (mode === 'push' ? ' mcp-page--push' : ''),
       ref: pageRef,
-      style: pageHeight === null ? undefined : { height: `${String(pageHeight)}px` },
+      'data-panes': mode,
+      style: height === null ? undefined : { height: `${String(height)}px` },
     },
     React.createElement('style', null, MCP_MANAGER_CSS),
     React.createElement(
@@ -1928,9 +1967,12 @@ function ListPage(props: {
         ? React.createElement(EmptyState, { onAdd, onImport })
         : React.createElement(
           'div',
-          { className: 'mcp-split' },
-          React.createElement(
-            'div',
+          { className: 'mcp-split' + (mode === 'push' ? ' mcp-split--push' : '') },
+          // 窄档列表与详情二选一：选中服务器后列表让位给详情，由详情顶部的返回退回。
+          mode === 'push' && selected !== null
+            ? null
+            : React.createElement(
+              'div',
             { className: 'mcp-master' },
             React.createElement(
               'div',
@@ -2027,29 +2069,28 @@ function ListPage(props: {
                 onToggle: (enabled) => { onToggle(server, enabled) },
               })),
           ),
-          React.createElement(
-            'aside',
-            { className: 'mcp-detailPane' },
-            React.createElement(ServerDetail, {
-              server: selected,
-              oauthBusy,
-              actionBusy,
-              permBusy,
-              onEdit,
-              onDiagnose,
-              onDelete,
-              onLogin,
-              onReconnect: () => {
-                if (selected !== null) onReconnect(selected)
-              },
-              onToolPermission: (tool: string, permission: ToolPermission) => {
-                if (selected !== null) onToolPermission(selected, tool, permission)
-              },
-              onAllToolPermissions: (permission: ToolPermission) => {
-                if (selected !== null) onAllToolPermission(selected, permission)
-              },
-            }),
-          ),
+          mode === 'push'
+            ? selected === null
+              ? null
+              : React.createElement(
+                'aside',
+                { className: 'mcp-detailPane mcp-detailPane--push' },
+                React.createElement(
+                  'div',
+                  { className: 'mcp-detailCrumb' },
+                  React.createElement('button', {
+                    type: 'button',
+                    className: 'mcp-back',
+                    onClick: () => { props.onBack?.() },
+                  }, '← 返回列表'),
+                ),
+                detailNode,
+              )
+            : React.createElement(
+              'aside',
+              { className: 'mcp-detailPane' },
+              detailNode,
+            ),
         ),
     ),
   )
@@ -2643,6 +2684,7 @@ export function createMcpManagerTab(
       },
       onDelete: removeSelected,
       onLogin: startLogin,
+      onBack: () => { setSelectedName(null) },
     })
   }
 
@@ -2858,7 +2900,8 @@ export const MCP_MANAGER_CSS = `
 .mcp-noteBody { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; }
 .mcp-previewCode { margin: 0; padding: 12px; border-radius: 8px; background: #0f172a; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow: auto; }
 .mcp-crumb { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mcp-back { padding: 0; border: 0; background: none; color: var(--dsw-alias-brand-primary); font: inherit; font-size: 13px; cursor: pointer; }
+.mcp-back { min-height: 26px; padding: 3px 0; border: 0; background: none; color: var(--dsw-alias-brand-primary); font: inherit; font-size: 13px; cursor: pointer; }
+.mcp-back:hover { text-decoration: underline; text-underline-offset: 2px; }
 .mcp-back:hover { text-decoration: underline; text-underline-offset: 2px; }
 .mcp-crumbSep { color: var(--dsw-alias-label-secondary); }
 .mcp-diagBody { display: flex; gap: 14px; align-items: stretch; min-height: 0; flex: 1; flex-wrap: wrap; }
@@ -2892,8 +2935,38 @@ export const MCP_MANAGER_CSS = `
 .mcp-adptPathFile { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
 .mcp-adptActions { display: flex; justify-content: flex-end; gap: 8px; }
 .mcp-stripOk { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, var(--dsw-alias-border-l2)); border-radius: 10px; background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); font-size: 12.5px; line-height: 1.45; }
-@media (max-width: 960px) {
-  .mcp-split { flex-direction: column; }
-  .mcp-master { width: 100%; border-right: 0; border-bottom: 0.5px solid var(--dsw-alias-border-l2); max-height: 52vh; }
+/* 窄档：一屏一栏。列表让位给详情，详情顶部有返回；页面跟着会话列滚动，不再自己占满一屏。 */
+.mcp-page--push { height: auto; }
+.mcp-page--push .mcp-shell { height: auto; }
+.mcp-split--push { flex-direction: column; overflow: visible; }
+.mcp-split--push .mcp-master {
+  width: 100%;
+  max-height: none;
+  overflow: visible;
+  border-right: 0;
+  border-bottom: 0;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.mcp-split--push .mcp-detailPane { flex: 0 0 auto; overflow: visible; padding: 12px 16px calc(20px + env(safe-area-inset-bottom)); }
+.mcp-detailCrumb { display: flex; align-items: center; gap: 8px; padding-bottom: 4px; }
+.mcp-page--push .mcp-header { padding: 14px 16px 12px; }
+.mcp-page--push .mcp-status { margin: 0 16px; }
+.mcp-page--push .mcp-unmanaged { margin: 12px 16px 0; }
+
+/* 触屏：按钮与分段控件抬到 32px 以上，输入框用 16px 字号（低于它 iOS 聚焦时会放大整页），工具名与权限控件换行显示。 */
+@media (hover: none), (pointer: coarse) {
+  .mcp-btn { height: 36px; }
+  .mcp-chip, .mcp-masterTools .mcp-chip { height: 32px; padding: 0 11px; }
+  .mcp-row { padding: 14px; }
+  .mcp-search, .mcp-masterTools .mcp-search { height: 36px; font-size: 16px; }
+  .mcp-input, .mcp-textarea, .mcp-toolSearch { font-size: 16px; }
+  .mcp-input { height: 36px; }
+  .mcp-permSeg { height: 32px; padding: 0 10px; }
+  .mcp-bulk { height: 32px; }
+  .mcp-toolTop { flex-wrap: wrap; }
+  .mcp-field { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .mcp-fieldValue { text-align: left; }
+  .mcp-back, .mcp-linkBtn { min-height: 32px; }
+  .mcp-toolParamsToggle { min-height: 28px; }
 }
 `

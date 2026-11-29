@@ -122,4 +122,25 @@ export const USAGE_CSS = `
 .us-banner--error .us-bannerTitle { color: var(--dsw-alias-state-error-primary); }
 .us-bannerPath { color: var(--dsw-alias-label-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
 .us-bannerActions { display: flex; gap: 8px; padding-top: 2px; }
+
+/* 提示靠近卡片顶部时改放到格子下方。 */
+.us-tip[data-below='true'] { transform: translate(-50%, 8px); }
+/* 窄页面：卡片内边距收紧，KPI 保持两列，时刻轴只留 0 / 6 / 12 / 18 点，热力图横向滚动。 */
+.us-page[data-compact='true'] { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
+.us-page[data-compact='true'] .us-card { padding: 12px; }
+.us-page[data-compact='true'] .us-kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.us-page[data-compact='true'] .us-tables { grid-template-columns: minmax(0, 1fr); }
+.us-page[data-compact='true'] .us-hourAxis span:not([data-hour='0']):not([data-hour='6']):not([data-hour='12']):not([data-hour='18']) { visibility: hidden; }
+.us-page[data-compact='true'] .us-highlights { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+.us-page[data-compact='true'] .us-title { font-size: 15px; }
+.us-heatScroll { overscroll-behavior-x: contain; }
+
+/* 触屏：按钮与分段控件抬到 34px，热力图格子由脚本按 13px 起算；提示按点按出现。 */
+@media (hover: none), (pointer: coarse) {
+  .us-btn, .us-select { height: 34px; }
+  .us-segBtn { height: 32px; }
+  .us-metric { height: 30px; }
+  .us-cell { border-radius: 3px; }
+  .us-tip { white-space: normal; max-width: 220px; }
+}
 `

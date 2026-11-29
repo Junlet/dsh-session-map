@@ -46,4 +46,14 @@ export const QUOTE_CSS = `
     background: var(--dsw-alias-button-floating-hover);
   }
 }
+
+/* 触屏：浮层要能用手指点中，所以加高、加宽内边距。 */
+@media (hover: none), (pointer: coarse) {
+  .dsm-quote {
+    min-height: 36px;
+    padding: 8px 14px;
+    font-size: 13px;
+    line-height: 20px;
+  }
+}
 `

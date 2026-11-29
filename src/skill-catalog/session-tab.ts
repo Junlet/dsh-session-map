@@ -438,4 +438,11 @@ const TAB_CSS = `
 .sk-rootTabCount { color: var(--dsw-alias-label-secondary); font-size: 11px; }
 .sk-rootTab[data-active="true"] .sk-rootTabCount { color: var(--dsw-alias-brand-primary); }
 .sk-sessionFoot { color: var(--dsw-alias-label-secondary); font-size: 12px; word-break: break-all; }
+
+/* 手机上页签内容贴边显示，工具栏换行，更新时间单独一行。 */
+@media (max-width: 600px) {
+  .sk-sessionPage { padding: 16px 16px calc(20px + env(safe-area-inset-bottom)); }
+  .sk-sessionPage .sk-toolbar { flex-wrap: wrap; }
+  .sk-sessionPage .sk-updated { flex-basis: 100%; }
+}
 `

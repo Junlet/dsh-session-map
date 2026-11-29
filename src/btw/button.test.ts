@@ -8,7 +8,7 @@
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { createBtwButton, type BtwRuntime } from './button'
+import { BtwErrorNote, createBtwButton, type BtwRuntime } from './button'
 
 /** A runtime whose fork action is never reached by these render-only tests. */
 const runtime: BtwRuntime = {
@@ -51,5 +51,16 @@ describe('BtwButton', () => {
   it('treats a missing selector as "not running"', () => {
     const Button = createBtwButton(runtime)
     expect(renderToStaticMarkup(React.createElement(Button, { sessionId: 'session-1' }))).toBe('')
+  })
+
+  it('renders the touch error note with the reason and a retry control', () => {
+    const markup = renderToStaticMarkup(React.createElement(BtwErrorNote, {
+      message: '分叉失败：会话正在提交',
+      onRetry: () => undefined,
+    }))
+    expect(markup).toContain('dsm-btw__note')
+    expect(markup).toContain('role="alert"')
+    expect(markup).toContain('分叉失败：会话正在提交')
+    expect(markup).toContain('>重试</button>')
   })
 })

@@ -21,6 +21,7 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { selectionLineRange, type QueryRootLike } from './dom'
+import { placeBubble } from './placement'
 import {
   buildQuotePayload,
   insertionPrefix,
@@ -33,6 +34,7 @@ import {
 import { projectSelectionText, type DomNodeLike } from './project'
 import { sourceLineRange, sourceTextOfLines } from './source'
 import { loadedSourceOf } from './source-bridge'
+import { useCoarsePointer } from '../ui/pointer'
 
 /** 输入框动作面：产品 `InputActions` 里本功能用到的两项。 */
 export interface QuoteInputActions {
@@ -68,12 +70,6 @@ interface BubblePosition {
 /** 气泡文案；与聊天里的原生引用区分开，明确这是「进对话」。 */
 const BUBBLE_LABEL = '引用到对话'
 
-/** 气泡高度估计值（padding + 行高），用来把气泡放到选区上方。 */
-const BUBBLE_HEIGHT = 26
-
-/** 气泡中心距视口左右边缘的最小距离，保证窄屏也能完整显示。 */
-const EDGE = 84
-
 /** 预览根节点标记：产品在 `PreviewFrame` 上写的渲染器 id。 */
 const PREVIEW_ROOT_SELECTOR = '[data-document-preview]'
 
@@ -108,6 +104,9 @@ export function createQuoteToChatAction(): (props: QuoteActionProps) => React.Re
     const [bubble, setBubble] = React.useState<BubblePosition | null>(null)
     // 提交动作活在 effect 闭包里（它要读预览根与内容区），按钮通过 ref 调它。
     const commitRef = React.useRef<() => void>(() => {})
+    // 触屏上系统菜单与选区附近的点按会收起选区：浮层出现时就把载荷算好，点击时不必再读选区。
+    const payloadRef = React.useRef<string | null>(null)
+    const coarse = useCoarsePointer()
 
     // 条件调用的前提：插槽在组件生命周期内不会换宿主实现。
     const draft = props.useInput === undefined ? '' : props.useInput(state => state.draft)
@@ -116,8 +115,14 @@ export function createQuoteToChatAction(): (props: QuoteActionProps) => React.Re
       draft: string
       absolutePath: string | undefined
       inputActions: QuoteInputActions | undefined
-    }>({ draft: '', absolutePath: undefined, inputActions: undefined })
-    latest.current = { draft, absolutePath: props.absolutePath, inputActions: props.inputActions }
+      coarse: boolean
+    }>({ draft: '', absolutePath: undefined, inputActions: undefined, coarse: false })
+    latest.current = {
+      draft,
+      absolutePath: props.absolutePath,
+      inputActions: props.inputActions,
+      coarse,
+    }
 
     React.useEffect(() => {
       const anchor = anchorRef.current
@@ -147,43 +152,15 @@ export function createQuoteToChatAction(): (props: QuoteActionProps) => React.Re
         return { range, kind }
       }
 
-      /** 选区有效时按选区矩形摆放浮层。 */
-      const evaluate = (): void => {
-        const target = readTarget()
-        if (target === null) {
-          hide()
-          return
-        }
-        const text = projectSelectionText(target.range.cloneContents() as unknown as DomNodeLike, target.kind)
-        if (text.trim() === '') {
-          hide()
-          return
-        }
-        const rect = target.range.getBoundingClientRect()
-        if (rect.width <= 0 && rect.height <= 0) {
-          hide()
-          return
-        }
-        const x = Math.min(Math.max(rect.left + rect.width / 2, EDGE), view.innerWidth - EDGE)
-        const above = rect.top - BUBBLE_HEIGHT - 8
-        setBubble({ x, y: above < 8 ? rect.bottom + 8 : above })
-      }
-
-      /** 点击气泡：把选区构造成载荷并插入当前会话输入框。 */
-      const commit = (): void => {
-        const target = readTarget()
-        const inputActions = latest.current.inputActions
-        if (target === null || inputActions === undefined) {
-          hide()
-          return
-        }
+      /**
+       * 把一次选区构造成待插入的引用载荷；构不成时返回 null。
+       * 浮层出现时先算一次并存起来：触屏上点按会收起选区，点击时再读可能已经读不到。
+       */
+      const buildPayload = (target: { range: Range; kind: QuoteKind }): string | null => {
         const projected = projectSelectionText(target.range.cloneContents() as unknown as DomNodeLike, target.kind)
         // 来源坐标用宿主机绝对路径（owner 给的），拿不到才退回地址里的相对路径。
         const path = latest.current.absolutePath ?? pathOfFileAddress(root.getAttribute(PREVIEW_URL_ATTRIBUTE)) ?? ''
-        if (projected.trim() === '' || path === '') {
-          hide()
-          return
-        }
+        if (projected.trim() === '' || path === '') return null
         const rendererId = root.getAttribute('data-document-preview')
         const source = loadedSourceOf(root)
         const codeRoot: QueryRootLike | null = target.kind === 'code'
@@ -195,13 +172,52 @@ export function createQuoteToChatAction(): (props: QuoteActionProps) => React.Re
           : selectionLineRange(target.range, target.kind, codeRoot)
         // 内容优先取源码原文（Markdown 标记、缩进都保留）；拿不到源码再退回可见文本。
         const text = source === undefined ? undefined : sourceTextOfLines(source, lines)
-        const payload = buildQuotePayload({ kind: target.kind, text: text ?? projected, path, lines })
+        return buildQuotePayload({ kind: target.kind, text: text ?? projected, path, lines }).text
+      }
+
+      /** 选区有效时按选区矩形摆放浮层。 */
+      const evaluate = (): void => {
+        const target = readTarget()
+        if (target === null) {
+          payloadRef.current = null
+          hide()
+          return
+        }
+        const rect = target.range.getBoundingClientRect()
+        if (rect.width <= 0 && rect.height <= 0) {
+          payloadRef.current = null
+          hide()
+          return
+        }
+        const payload = buildPayload(target)
+        if (payload === null) {
+          payloadRef.current = null
+          hide()
+          return
+        }
+        payloadRef.current = payload
+        setBubble(placeBubble(
+          { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+          { width: view.innerWidth, height: view.innerHeight },
+          latest.current.coarse,
+        ))
+      }
+
+      /** 点击气泡：把缓存的载荷插入当前会话输入框。 */
+      const commit = (): void => {
+        const payload = payloadRef.current
+        const inputActions = latest.current.inputActions
+        if (payload === null || inputActions === undefined) {
+          hide()
+          return
+        }
         const span = inputActions.captureInsertion()
         const inserted = inputActions.insertText(
-          `${insertionPrefix(latest.current.draft, span.start)}${payload.text}${QUOTE_DIVIDER}`,
+          `${insertionPrefix(latest.current.draft, span.start)}${payload}${QUOTE_DIVIDER}`,
           span,
         )
         if (!inserted) console.warn('[quote-to-chat] 引用插入失败：输入框正忙，或草稿在点击后发生变化')
+        payloadRef.current = null
         hide()
       }
 

@@ -19,6 +19,8 @@
 
 /** The one stylesheet the `btw` feature injects. */
 export const BTW_CSS = `
+/* 按钮与错误浮层的共同锚点。 */
+.dsm-btw__wrap { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; }
 .dsm-btw {
   appearance: none;
   display: inline-flex;
@@ -78,4 +80,46 @@ export const BTW_CSS = `
   color: var(--dsw-alias-brand-primary);
 }
 .dsm-btw-mark__glyph { width: 12px; height: 12px; display: block; }
+
+/* 触屏上的失败原因：浮层放在按钮上方，里面是原因与重试。 */
+.dsm-btw__note {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  min-width: 208px;
+  max-width: 300px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-overlay);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 22%);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+  white-space: normal;
+}
+.dsm-btw__noteText { color: var(--dsw-alias-state-error-primary); overflow-wrap: anywhere; }
+.dsm-btw__noteBtn {
+  align-self: flex-start;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.dsm-btw__noteBtn:hover { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+
+@media (hover: none), (pointer: coarse) {
+  .dsm-btw { height: 30px; padding: 0 9px; }
+  .dsm-btw__note { min-width: 232px; font-size: 12.5px; }
+}
 `

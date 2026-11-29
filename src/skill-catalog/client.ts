@@ -619,4 +619,12 @@ export const SKILL_CSS = `
 .sk-status--error .sk-statusTitle { color: var(--dsw-alias-state-error-primary); }
 .sk-statusPath { color: var(--dsw-alias-label-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
 .sk-statusActions { display: flex; gap: 8px; padding-top: 2px; }
+
+/* 触屏：搜索框与按钮抬到 32px 以上，搜索框字号 16px（低于它 iOS 聚焦时会放大整页），行内边距留出手指的空间。 */
+@media (hover: none), (pointer: coarse) {
+  .sk-search { height: 36px; font-size: 16px; }
+  .sk-btn, .sk-linkBtn, .sk-descToggle, .sk-rootTab, .sk-projectToggle { min-height: 32px; }
+  .sk-row { padding: 12px; }
+  .sk-project { padding: 14px; }
+}
 `

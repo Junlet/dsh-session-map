@@ -9,6 +9,9 @@
  */
 import * as React from 'react'
 import { USAGE_CSS } from './css'
+import { HEAT_CELL_TOUCH } from '../ui/breakpoints'
+import { useElementWidth } from '../ui/measure'
+import { useCoarsePointer } from '../ui/pointer'
 import {
   buildCalendar,
   daySeries,
@@ -262,6 +265,8 @@ interface Hover {
   readonly date: string
   readonly x: number
   readonly y: number
+  /** 提示放在格子下方时为 true（靠近卡片顶部时会这样放）。 */
+  readonly below: boolean
 }
 
 /** Props of the heat-map card. */
@@ -303,6 +308,15 @@ export const HEAT_CELL_MIN = 5
 /** Widest heat cell; a short range stays compact instead of blowing cells up. */
 export const HEAT_CELL_MAX = 14
 
+/**
+ * 热力图一格的最窄宽度：鼠标上允许缩到 5px；触屏上必须留到能点中，热力图因此横向滚动。
+ * @param coarse - 主要输入设备是否为触屏。
+ * @returns 一格的最小边长，单位像素。
+ */
+export function heatCellWidth(coarse: boolean): number {
+  return coarse ? HEAT_CELL_TOUCH : HEAT_CELL_MIN
+}
+
 /** Gap between heat cells, both directions (mirrors `.us-cells` in css.ts). */
 const HEAT_GAP = 2
 
@@ -339,15 +353,33 @@ export function HeatmapCard(props: HeatmapCardProps): React.ReactElement {
   const cardRef = React.useRef<HTMLDivElement | null>(null)
   const scrollRef = React.useRef<HTMLDivElement | null>(null)
   const weeks = calendar.weeks.length
+  // 触屏上格子必须点得中，热力图因此横向滚动；鼠标上仍可缩到很小。
+  const coarse = useCoarsePointer()
+  const cellMin = heatCellWidth(coarse)
 
-  // The grid only scrolls when cells would drop below HEAT_CELL_MIN; then the
+  // The grid only scrolls when cells would drop below the minimum; then the
   // newest weeks matter most, so it starts scrolled to today.
   React.useEffect(() => {
     const scroller = scrollRef.current
     if (scroller !== null) scroller.scrollLeft = scroller.scrollWidth
-  }, [weeks])
+  }, [weeks, cellMin])
 
-  const onPointer = (event: React.MouseEvent<HTMLDivElement>): void => {
+  // 触屏没有悬停：点一下格子出现提示，点别处收起。
+  React.useEffect(() => {
+    if (hover === null) return undefined
+    const card = cardRef.current
+    const doc = card?.ownerDocument
+    if (card === null || doc === undefined) return undefined
+    const dismiss = (event: Event): void => {
+      const target = event.target
+      if (target instanceof Node && card.contains(target)) return
+      setHover(null)
+    }
+    doc.addEventListener('pointerdown', dismiss, true)
+    return () => { doc.removeEventListener('pointerdown', dismiss, true) }
+  }, [hover])
+
+  const readCell = (event: React.SyntheticEvent<HTMLDivElement>): void => {
     const target = event.target as HTMLElement
     const date = target.dataset.date
     const card = cardRef.current
@@ -357,7 +389,14 @@ export function HeatmapCard(props: HeatmapCardProps): React.ReactElement {
     const box = card.getBoundingClientRect()
     const center = cell.left + cell.width / 2 - box.left
     const x = box.width > 180 ? Math.min(Math.max(center, 90), box.width - 90) : box.width / 2
-    setHover(previous => previous?.date === date ? previous : { date, x, y: cell.top - box.top })
+    const above = cell.top - box.top
+    // 靠近卡片顶部时提示改到格子下方，免得跑出视口。
+    setHover(previous => previous?.date === date ? previous : {
+      date,
+      x,
+      y: above < 64 ? cell.bottom - box.top : above,
+      below: above < 64,
+    })
   }
 
   const hovered = hover === null ? undefined : series.get(hover.date)
@@ -424,7 +463,7 @@ export function HeatmapCard(props: HeatmapCardProps): React.ReactElement {
           className: 'us-heatGrid',
           style: {
             '--us-weeks': String(weeks),
-            minWidth: `${String(heatGridWidth(weeks, HEAT_CELL_MIN))}px`,
+            minWidth: `${String(heatGridWidth(weeks, cellMin))}px`,
             maxWidth: `${String(heatGridWidth(weeks, HEAT_CELL_MAX))}px`,
           } as React.CSSProperties,
         },
@@ -450,7 +489,8 @@ export function HeatmapCard(props: HeatmapCardProps): React.ReactElement {
             style: { gridRow: 2 },
             role: 'img',
             'aria-label': summary,
-            onMouseOver: onPointer,
+            onMouseOver: readCell,
+            onPointerDown: readCell,
             onMouseLeave: () => { setHover(null) },
           },
           ...cellNodes,
@@ -461,7 +501,11 @@ export function HeatmapCard(props: HeatmapCardProps): React.ReactElement {
       ? null
       : h(
         'div',
-        { className: 'us-tip', style: { left: `${String(hover.x)}px`, top: `${String(hover.y)}px` } },
+        {
+          className: 'us-tip',
+          'data-below': hover.below ? 'true' : 'false',
+          style: { left: `${String(hover.x)}px`, top: `${String(hover.y)}px` },
+        },
         h('div', { className: 'us-tipSub' }, `${hover.date} 周${WEEKDAYS[mondayIndex(hover.date)] ?? ''}`),
         h(
           'div',
@@ -593,7 +637,11 @@ export function HoursCard({ report }: { readonly report: UsageReport }): React.R
     h(
       'div',
       { className: 'us-hourAxis', 'aria-hidden': true },
-      ...report.hours.map((_, hour) => h('span', { key: hour }, hour % 3 === 0 ? String(hour) : '')),
+      ...report.hours.map((_, hour) => h(
+        'span',
+        { key: hour, 'data-hour': String(hour) },
+        hour % 3 === 0 ? String(hour) : '',
+      )),
     ),
   )
 }
@@ -816,6 +864,10 @@ export interface UsageStatsPageProps {
   readonly busy: boolean
   /** Failure of the last read while older numbers are still shown. */
   readonly staleFailure: string | null
+  /**
+   * 页面宽度的指定值，只给测试与排版审计用；宿主不会传它。
+   */
+  readonly width?: number
 }
 
 /**
@@ -826,6 +878,8 @@ export interface UsageStatsPageProps {
 export function UsageStatsPage(props: UsageStatsPageProps): React.ReactElement {
   const { body } = props
   const ready = body.kind === 'ready' ? body : null
+  // 页面宽度决定卡片内边距与 KPI 列数，不跟视口走。
+  const measured = useElementWidth(props.width)
   // After a range switch the previous range's numbers stay until the new ones
   // arrive; say whose numbers they are rather than label them with the new range.
   const otherRange = ready !== null && ready.report.range !== props.range
@@ -865,7 +919,11 @@ export function UsageStatsPage(props: UsageStatsPageProps): React.ReactElement {
 
   return h(
     'div',
-    { className: 'us-page' },
+    {
+      className: 'us-page',
+      ref: measured.ref,
+      'data-compact': measured.width < 640 ? 'true' : 'false',
+    },
     h('style', null, USAGE_CSS),
     h(
       'div',

@@ -290,6 +290,17 @@ afterEach(() => {
 })
 
 describe('Agent instructions list page', () => {
+  it('marks the page compact on a narrow pane', () => {
+    const markup = renderPage({ width: 390 })
+    expect(markup).toMatch(/class="ai-page"[^>]*data-compact="true"/)
+    expect(markup).toContain('ai-preview')
+  })
+
+  it('keeps the wide layout on a wide pane', () => {
+    const markup = renderPage({ width: 1200 })
+    expect(markup).toMatch(/class="ai-page"[^>]*data-compact="false"/)
+  })
+
   it('renders both scopes, the chain context, and one card per directory', () => {
     const markup = renderPage()
     expect(markup).toContain('指令')

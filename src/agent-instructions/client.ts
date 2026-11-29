@@ -19,6 +19,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import * as React from 'react'
 import { errorText } from '../session-map/format'
+import { INSTRUCTIONS_SPLIT_MIN } from '../ui/breakpoints'
+import { useElementWidth } from '../ui/measure'
 import {
   AGENT_INSTRUCTIONS_ROUTE,
   INSTRUCTION_FILE_MAX_BYTES,
@@ -631,6 +633,10 @@ export interface AgentInstructionsPageProps {
   readonly previewLoading: boolean
   /** Failure of the last preview read. */
   readonly previewFailure: string | null
+  /**
+   * 页面宽度的指定值，只给测试与排版审计用；宿主不会传它。
+   */
+  readonly width?: number
 }
 
 /**
@@ -660,9 +666,15 @@ export function AgentInstructionsPage(props: AgentInstructionsPageProps): React.
   const hasAnyFile = allInstructionFiles(state).some(file => file.exists)
   const existingUserFiles = state.userRoots.filter(root => root.file.exists).length
   const activeFileId = preview?.id ?? null
+  // 页面宽度决定主从两栏要不要竖着叠起来，不跟视口走。
+  const measured = useElementWidth(props.width)
   return React.createElement(
     'div',
-    { className: 'ai-page' },
+    {
+      className: 'ai-page',
+      ref: measured.ref,
+      'data-compact': measured.width < INSTRUCTIONS_SPLIT_MIN ? 'true' : 'false',
+    },
     React.createElement('style', null, AGENT_INSTRUCTIONS_CSS),
     React.createElement(
       'div',
@@ -839,6 +851,10 @@ export interface InstructionEditorPageProps {
   readonly dirty: boolean
   /** Whether the file does not exist yet. */
   readonly creating: boolean
+  /**
+   * 页面宽度的指定值，只给测试与排版审计用；宿主不会传它。
+   */
+  readonly width?: number
 }
 
 /** The 1 MiB cap as it appears in the byte counter. */
@@ -874,9 +890,14 @@ export function InstructionEditorPage(props: InstructionEditorPageProps): React.
   const overCap = bytes > INSTRUCTION_FILE_MAX_BYTES
   const clock = formatClock(savedAt)
   const levelLabel = levelLabelOf(file)
+  const measured = useElementWidth(props.width)
   return React.createElement(
     'div',
-    { className: 'ai-page ai-page--editor' },
+    {
+      className: 'ai-page ai-page--editor',
+      ref: measured.ref,
+      'data-compact': measured.width < INSTRUCTIONS_SPLIT_MIN ? 'true' : 'false',
+    },
     React.createElement('style', null, AGENT_INSTRUCTIONS_CSS),
     React.createElement(
       'div',
@@ -1004,6 +1025,8 @@ export function createAgentInstructionsTab(
 ): (props: { readonly sessionId: string }) => React.ReactElement {
   function AgentInstructionsTab(props: { readonly sessionId: string }): React.ReactElement {
     const { sessionId } = props
+    // 载入态与错误态共用同一个页面根节点，宽度分档也在这里量。
+    const measured = useElementWidth()
     const [state, setState] = React.useState<AgentInstructionsState | null>(null)
     const [failure, setFailure] = React.useState<string | null>(null)
     const [staleFailure, setStaleFailure] = React.useState<string | null>(null)
@@ -1335,7 +1358,11 @@ export function createAgentInstructionsTab(
     if (state === null) {
       return React.createElement(
         'div',
-        { className: 'ai-page' },
+        {
+          className: 'ai-page',
+          ref: measured.ref,
+          'data-compact': measured.width < INSTRUCTIONS_SPLIT_MIN ? 'true' : 'false',
+        },
         React.createElement('style', null, AGENT_INSTRUCTIONS_CSS),
         React.createElement(
           'div',
@@ -1497,7 +1524,7 @@ export const AGENT_INSTRUCTIONS_CSS = `
 .ai-main { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .ai-preview { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-left: 20px; border-left: 0.5px solid var(--dsw-alias-border-l2); }
 .ai-previewTitle { color: var(--dsw-alias-label-secondary); font-size: 11.5px; font-weight: 600; }
-.ai-previewCard { display: flex; flex-direction: column; max-height: calc(100vh - 190px); border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); overflow: hidden; }
+.ai-previewCard { display: flex; flex-direction: column; max-height: calc(100vh - 190px); max-height: calc(100dvh - 190px); border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); overflow: hidden; }
 .ai-previewHead { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 9px 12px; background: var(--dsw-alias-bg-layer-2); border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
 .ai-previewName { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .ai-previewAction { margin-left: auto; }
@@ -1528,7 +1555,7 @@ export const AGENT_INSTRUCTIONS_CSS = `
 .ai-back:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; border-radius: 4px; }
 .ai-editorPath { color: var(--dsw-alias-label-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
 .ai-editorNote { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 11.5px; }
-.ai-textarea { width: 100%; min-height: 340px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.6; resize: vertical; }
+.ai-textarea { width: 100%; min-height: min(340px, 45vh); min-height: min(340px, 45dvh); padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.6; resize: vertical; }
 .ai-textarea::placeholder { color: var(--dsw-alias-label-secondary); opacity: 0.7; }
 .ai-textarea:focus-visible { outline: none; border-color: var(--dsw-alias-brand-primary); }
 .ai-textarea--over { border-color: var(--dsw-alias-state-warn-primary); }
@@ -1539,12 +1566,28 @@ export const AGENT_INSTRUCTIONS_CSS = `
 .ai-editorActions { display: flex; gap: 8px; margin-left: auto; }
 
 /* Narrow Conversation views stack the detail pane above the list. */
-@media (max-width: 1040px) {
-  .ai-split { grid-template-columns: minmax(0, 1fr); }
-  .ai-preview { position: static; order: -1; padding: 0 0 14px; border-left: 0; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
-  .ai-previewCard { max-height: none; }
-  .ai-previewContent { max-height: 320px; }
-  .ai-userRoots { grid-template-columns: minmax(0, 1fr); }
+/* 窄面板：预览叠到列表上方，两个并列的用户级卡片改成单列。分档按页面根节点测量出来的宽度，宽窗口里的窄标签页也算窄。 */
+.ai-page[data-compact='true'] { padding: 16px 16px calc(20px + env(safe-area-inset-bottom)); }
+.ai-page[data-compact='true'] .ai-split { grid-template-columns: minmax(0, 1fr); }
+.ai-page[data-compact='true'] .ai-preview {
+  position: static;
+  order: -1;
+  padding: 0 0 14px;
+  border-left: 0;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+.ai-page[data-compact='true'] .ai-previewCard { max-height: none; }
+.ai-page[data-compact='true'] .ai-previewContent { max-height: 320px; }
+.ai-page[data-compact='true'] .ai-userRoots { grid-template-columns: minmax(0, 1fr); }
+.ai-page[data-compact='true'] .ai-title { font-size: 15px; }
+
+/* 触屏：按钮与行高抬到 32px 以上，文本域用 16px 字号（低于它 iOS 聚焦时会放大整页）。 */
+@media (hover: none), (pointer: coarse) {
+  .ai-btn, .ai-fileAction { min-height: 32px; }
+  .ai-fileAction { height: 32px; }
+  .ai-file { padding: 12px; }
+  .ai-textarea { font-size: 16px; }
+  .ai-split { gap: 14px; }
 }
 `
 

@@ -9,11 +9,15 @@
  * 失败时不弹任何东西（这里没有卡片）：按钮短暂变成错误态，`title` 里写着原因，
  * 同时 `console.warn` 留一条记录。成功时主视图已切到新会话，本组件随之卸载。
  *
+ * 触屏上没有悬停，`title` 看不到：错误态下点按钮先展开一个小浮层，里面是原因和
+ * 重试按钮，桌面仍然点一下直接重试。
+ *
  * @module dsh-session-map/btw/button
  */
 import * as React from 'react'
 import type { ForkHereResult } from './fork-here'
 import { createBtwGlyph } from './glyph'
+import { useCoarsePointer } from '../ui/pointer'
 
 /** 一次分叉动作的入口，由插件体注入（测试里换成假实现）。 */
 export interface BtwRuntime {
@@ -47,6 +51,20 @@ const IDLE_TITLE = 'btw：从当前进度分叉出一个只读会话并切过去
 /** 旁注图形：一个带三个点的对话气泡，按钮与侧栏行标记共用。 */
 const BTW_GLYPH = createBtwGlyph('dsm-btw__glyph', 13)
 
+/** 触屏错误浮层：原因与重试。单独导出，便于在没有点击的静态测试里渲染。 */
+export function BtwErrorNote(props: { readonly message: string; readonly onRetry: () => void }): React.ReactElement {
+  return React.createElement(
+    'div',
+    { className: 'dsm-btw__note', role: 'alert' },
+    React.createElement('div', { className: 'dsm-btw__noteText' }, props.message),
+    React.createElement('button', {
+      type: 'button',
+      className: 'dsm-btw__noteBtn',
+      onClick: props.onRetry,
+    }, '重试'),
+  )
+}
+
 /**
  * 造一个绑定到具体 runtime 的按钮组件。
  * @param runtime - 分叉动作。
@@ -66,16 +84,35 @@ export function createBtwButton(
     // A second click can land before the first render reflects `working`, so the
     // guard also lives outside React state: one click, one fork.
     const pending = React.useRef(false)
+    // 触屏上没有悬停：错误原因改用一个小浮层显示，点重试再发起分叉。
+    const coarse = useCoarsePointer()
+    const [noteOpen, setNoteOpen] = React.useState(false)
+    const wrapRef = React.useRef<HTMLSpanElement | null>(null)
 
     // 错误态自愈：一段时间后回到常态，避免按钮一直是红的。
     React.useEffect(() => {
-      if (phase !== 'error') return
+      if (phase !== 'error') {
+        setNoteOpen(false)
+        return undefined
+      }
       const timer = window.setTimeout(() => {
         setPhase('idle')
         setMessage(undefined)
       }, ERROR_VISIBLE_MS)
       return () => { window.clearTimeout(timer) }
     }, [phase])
+
+    // 点浮层外面收起它。
+    React.useEffect(() => {
+      if (!noteOpen) return undefined
+      const onDown = (event: Event): void => {
+        const wrap = wrapRef.current
+        if (wrap !== null && event.target instanceof Node && wrap.contains(event.target)) return
+        setNoteOpen(false)
+      }
+      document.addEventListener('pointerdown', onDown, true)
+      return () => { document.removeEventListener('pointerdown', onDown, true) }
+    }, [noteOpen])
 
     const sessionId = props.sessionId
     if (running !== true || sessionId === undefined) return null
@@ -86,6 +123,7 @@ export function createBtwButton(
       pending.current = true
       setPhase('working')
       setMessage(undefined)
+      setNoteOpen(false)
       void runtime.forkHere(sessionId).then((result) => {
         pending.current = false
         // 成功时主视图已经切走，这个组件随之卸载；只有失败结果留在这里。
@@ -104,19 +142,34 @@ export function createBtwButton(
         console.warn(`[btw] ${text}`)
       })
     }
+    const onClick = (): void => {
+      if (phase === 'error' && coarse) {
+        setNoteOpen(true)
+        return
+      }
+      activate()
+    }
 
     return React.createElement(
-      'button',
-      {
-        type: 'button',
-        className: phase === 'error' ? 'dsm-btw dsm-btw--error' : 'dsm-btw',
-        title: message ?? IDLE_TITLE,
-        'aria-label': IDLE_TITLE,
-        disabled: working,
-        onClick: activate,
-      },
-      BTW_GLYPH,
-      React.createElement('span', { className: 'dsm-btw__label' }, working ? '…' : 'BTW'),
+      'span',
+      { className: 'dsm-btw__wrap', ref: wrapRef },
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: phase === 'error' ? 'dsm-btw dsm-btw--error' : 'dsm-btw',
+          title: message ?? IDLE_TITLE,
+          'aria-label': IDLE_TITLE,
+          'aria-expanded': noteOpen ? 'true' : undefined,
+          disabled: working,
+          onClick,
+        },
+        BTW_GLYPH,
+        React.createElement('span', { className: 'dsm-btw__label' }, working ? '…' : 'BTW'),
+      ),
+      noteOpen && message !== undefined
+        ? React.createElement(BtwErrorNote, { message, onRetry: activate })
+        : null,
     )
   }
   return BtwButton
