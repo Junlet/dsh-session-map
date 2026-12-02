@@ -2,6 +2,18 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.10.2] — 2026-12-02
+
+### 修复
+
+- **读取失败不再放开权限**：权限门以前把「读不到工具注册表」当成「没有要隐藏的工具」，于是注册表偶发读失败或再次换接口时，已生效的禁止会被静默撤销。现在区分「空集合」与「读取失败」：失败时保留上一次的限制，拿到可信清单才更新。
+- **权限门状态可见**：安装门时探测 registry 接口；门没装上、没有 tools/agents 服务、或读注册表失败时，MCP 页顶部显示「权限门未完全生效：原因」，不再静默。此前这类故障唯一的痕迹是工具莫名其妙可见。
+
+### 内部
+
+- 新增真实 `@deepseek-ai/dsh-tools` 包的契约测试：断言 `getAll` / `restrict` / `guard` 存在、旧 `definitions` / `schemas` / `view` 已移除。单元测试里的假 registry 正是上次漏掉接口改名的地方。
+- `devDependencies` 增加 `@deepseek-ai/dsh-tools@0.2.3-alpha.3`，仅测试使用，不进入发布产物。
+
 ## [0.10.1] — 2026-12-02
 
 ### 修复

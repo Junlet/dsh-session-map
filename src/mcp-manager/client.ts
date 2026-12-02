@@ -1414,6 +1414,17 @@ function ListPage(props: {
           React.createElement('p', { className: 'mcp-desc' }, COPY.description),
         ),
       ),
+      state.gate?.active === true && state.gate.reason === undefined
+        ? null
+        : React.createElement(
+          'div',
+          { className: 'mcp-status mcp-status--warn', role: 'status' },
+          React.createElement(
+            'div',
+            { className: 'mcp-statusTitle' },
+            `${COPY.gateWarnTitle}${state.gate?.reason ?? '权限门未安装'}`,
+          ),
+        ),
       staleFailure === null
         ? null
         : React.createElement(

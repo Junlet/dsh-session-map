@@ -111,6 +111,7 @@ export const COPY = {
   expressionPrefix: '另有 ',
   expressionSuffix: ' 个加载时求值（!!js）的配置项，本页不展示，也不会改动。',
   warningTitle: '已写入配置，但热应用失败：',
+  gateWarnTitle: '权限门未完全生效：',
   labelCwd: '工作目录（可选）',
   labelUrl: 'URL',
   labelHeaders: '请求头（KEY=VALUE，每行一个）',

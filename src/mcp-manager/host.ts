@@ -82,7 +82,7 @@ import {
   type LoopbackServer,
   type OAuthMetadata,
 } from './oauth'
-import { reloadGatePolicy } from './gate'
+import { mcpGateHealth, reloadGatePolicy } from './gate'
 import {
   isPermission,
   readPolicy,
@@ -1291,6 +1291,7 @@ export async function buildManagerState(
     updatedAt: new Date().toISOString(),
     servers: sortServers(servers),
     unmanaged: [...unmanaged].sort((a, b) => a.name.localeCompare(b.name, 'en')),
+    gate: mcpGateHealth(),
   }
 }
 

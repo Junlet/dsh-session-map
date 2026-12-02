@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { installMcpToolGate, reloadGatePolicy } from './gate'
+import { installMcpToolGate, mcpGateHealth, reloadGatePolicy } from './gate'
 import { writePolicy } from './policy'
 
 /**
@@ -14,7 +14,10 @@ import { writePolicy } from './policy'
  * A gate that reacts by restricting again re-enters itself forever, which is
  * what froze the Host.
  */
-function harness(toolNames: readonly string[], api: 'getAll' | 'definitions' = 'getAll') {
+function harness(
+  toolNames: readonly string[],
+  api: 'getAll' | 'definitions' | 'none' = 'getAll',
+) {
   const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   const calls: string[][] = []
 
@@ -28,15 +31,22 @@ function harness(toolNames: readonly string[], api: 'getAll' | 'definitions' = '
     return () => undefined
   }
 
+  let failReads = false
+  let disposals = 0
+  const read = (): { readonly name: string }[] => {
+    if (failReads) throw new Error('registry unavailable')
+    return toolNames.map(name => ({ name }))
+  }
   const service = {
-    ...(api === 'getAll'
-      ? { getAll: () => toolNames.map(name => ({ name })) }
-      : { definitions: () => toolNames.map(name => ({ name })) }),
+    ...(api === 'getAll' ? { getAll: read } : api === 'definitions' ? { definitions: read } : {}),
     restrict: (filter: { readonly deny?: readonly string[] }) => {
       calls.push([...(filter.deny ?? [])])
       // The real registry notifies from inside the restriction swap.
       emit('tools/change')
-      return (): void => { emit('tools/change') }
+      return (): void => {
+        disposals += 1
+        emit('tools/change')
+      }
     },
     guard: () => (): void => undefined,
   }
@@ -49,7 +59,13 @@ function harness(toolNames: readonly string[], api: 'getAll' | 'definitions' = '
     inject: (_deps: readonly string[], callback: (inner: unknown) => void) => { callback(scope) },
     effect: (callback: () => unknown) => { callback() },
   }
-  return { calls, scope, emit }
+  return {
+    calls,
+    scope,
+    emit,
+    failReads: (value: boolean) => { failReads = value },
+    disposals: () => disposals,
+  }
 }
 
 describe('installMcpToolGate', () => {
@@ -139,6 +155,49 @@ describe('installMcpToolGate', () => {
       // Only `c` is hidden. `ask` stays visible on purpose: it is how the
       // model gets to raise its hand.
       expect(calls[0]).toEqual(['mcp__srv__c'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the last restriction when the registry read fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-gate-'))
+    try {
+      await writePolicy(dir, {
+        version: 1,
+        servers: { srv: { fallback: 'deny', tools: { a: 'allow' } } },
+      })
+      await reloadGatePolicy(dir)
+
+      const h = harness(['mcp__srv__a', 'mcp__srv__b'])
+      installMcpToolGate(h.scope as unknown as Context, dir)
+      expect(h.calls[0]).toEqual(['mcp__srv__b'])
+
+      const applied = h.calls.length
+      h.failReads(true)
+      h.emit('tools/change')
+      // A failed read must not lift the restriction it cannot rebuild.
+      expect(h.calls.length).toBe(applied)
+      expect(h.disposals()).toBe(0)
+      expect(mcpGateHealth().reason).toContain('保留')
+
+      h.failReads(false)
+      h.emit('tools/change')
+      expect(h.calls.length).toBe(applied)
+      expect(mcpGateHealth().reason).toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports health instead of hiding the failure when no read exists', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-gate-'))
+    try {
+      await reloadGatePolicy(dir)
+      const h = harness(['mcp__srv__a'], 'none')
+      installMcpToolGate(h.scope as unknown as Context, dir)
+      expect(mcpGateHealth().active).toBe(true)
+      expect(mcpGateHealth().reason).toContain('注册表')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

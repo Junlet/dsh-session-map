@@ -24,7 +24,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { watch } from 'node:fs'
 import { POLICY_FILE_NAME, readPolicy, permissionOf, type PolicyFile } from './policy'
-import type { ToolPermission } from './model'
+import type { McpGateHealth, ToolPermission } from './model'
 
 /** Structural face of the tool registry this gate needs. */
 interface ToolsLike {
@@ -95,7 +95,9 @@ function scopedTools(agent: AgentLike): ToolsLike | undefined {
  *
  * @param tools - the registry from the gate's scope.
  */
-function toolDefinitions(tools: ToolsLike): readonly { readonly name: string }[] {
+function toolDefinitions(
+  tools: ToolsLike,
+): readonly { readonly name: string }[] | undefined {
   const readers: ReadonlyArray<() => readonly { readonly name: string }[] | undefined> = [
     () => (typeof tools.getAll === 'function' ? tools.getAll() : undefined),
     () => (typeof tools.definitions === 'function' ? tools.definitions() : undefined),
@@ -103,12 +105,16 @@ function toolDefinitions(tools: ToolsLike): readonly { readonly name: string }[]
   for (const read of readers) {
     try {
       const value = read()
-      if (value !== undefined && value.length > 0) return value
+      // An empty array is a real answer ("this registry has no tools"), while
+      // undefined or a throw means the read failed. The caller must not treat
+      // those two cases the same: one hides nothing, the other must hide
+      // nothing *new* but keep the restriction already in force.
+      if (value !== undefined) return value
     } catch {
       // No root selected yet, or this product version has no such read.
     }
   }
-  return []
+  return undefined
 }
 
 /** Register one event listener on a context without widening its event map. */
@@ -124,6 +130,19 @@ function onEvent<A extends unknown[]>(
 
 /** The policy every gate in this process reads. */
 let POLICY: PolicyFile = { version: 1, servers: {} }
+
+/** Last known health of the visibility seam, exposed to the manager state. */
+let HEALTH: McpGateHealth = { active: false, reason: '权限门尚未安装' }
+
+/** Read the current gate health for the MCP page. */
+export function mcpGateHealth(): McpGateHealth {
+  return HEALTH
+}
+
+/** Replace the gate health. */
+function setHealth(next: McpGateHealth): void {
+  HEALTH = next
+}
 
 /** Sinks that re-apply the policy after it changes. */
 const GATES = new Set<() => void>()
@@ -210,9 +229,11 @@ export function installMcpToolGate(ctx: Context, profileDir: string): void {
     void reloadGatePolicy(profileDir)
     installGate(ctx)
     watchPolicyFile(ctx, profileDir)
-  } catch {
+  } catch (error: unknown) {
     // A gate that cannot install must not take this plugin, and the Host's
-    // other seats, down with it. MCP tools then simply behave as they did.
+    // other seats, down with it — but it must not look installed either.
+    const message = error instanceof Error ? error.message : String(error)
+    setHealth({ active: false, reason: `权限门安装失败：${message}` })
   }
 }
 
@@ -257,18 +278,45 @@ function installGate(ctx: Context): void {
   ctx.inject(['tools', 'agents'], (scope) => {
     const tools = lookup<ToolsLike>(scope, 'tools')
     const agents = lookup<AgentsLike>(scope, 'agents')
-    if (tools === undefined || agents === undefined) return
+    if (tools === undefined || agents === undefined) {
+      setHealth({ active: false, reason: '当前 profile 没有 tools / agents 服务' })
+      return
+    }
+    if (
+      typeof tools.getAll !== 'function'
+      && typeof tools.definitions !== 'function'
+    ) {
+      setHealth({
+        active: true,
+        reason: '工具注册表没有 getAll() / definitions()，禁止的工具可能仍然可见',
+      })
+    }
 
     /** One agent's applied restriction, so a re-apply replaces instead of stacking. */
     const applied = new Map<AgentLike, { key: string; dispose: () => void }>()
 
-    /** Hidden tool names for the current policy, from the unrestricted global view. */
-    const hiddenNames = (): string[] => {
+    /**
+     * Hidden tool names for the current policy, from the unrestricted global view.
+     *
+     * Returns undefined when the registry cannot be read. `sync` keeps the
+     * previous restriction in that case instead of lifting it: a failed read
+     * must never reveal a tool an earlier pass had hidden.
+     */
+    const hiddenNames = (): string[] | undefined => {
+      const definitions = toolDefinitions(tools)
+      if (definitions === undefined) {
+        setHealth({
+          active: true,
+          reason: '读取工具注册表失败，已保留上一次的可见性限制',
+        })
+        return undefined
+      }
       const hidden: string[] = []
-      for (const definition of toolDefinitions(tools)) {
+      for (const definition of definitions) {
         const decision = decisionFor(definition.name)
         if (decision !== undefined && decision.permission === 'deny') hidden.push(definition.name)
       }
+      setHealth({ active: true })
       return hidden.sort()
     }
 
@@ -288,12 +336,14 @@ function installGate(ctx: Context): void {
     const sync = (agent: AgentLike): void => {
       if (applying || toreDown) return
       const previous = applied.get(agent)
-      let deny: string[]
+      let deny: string[] | undefined
       try {
         deny = hiddenNames()
       } catch {
         return
       }
+      // Keep the restriction already in force when the registry read failed.
+      if (deny === undefined) return
       const key = deny.join('\n')
       if (previous !== undefined && previous.key === key) return
       // Nothing to hide: lift an earlier restriction instead of asking the

@@ -44,7 +44,7 @@ export const MCP_DEFAULT_TIMEOUT_MS = 60_000
 export const MCP_SECRET_MASK = '••••••••'
 
 /** Client version reported to MCP servers by the probe and diagnose calls. */
-export const MCP_CLIENT_VERSION = '0.10.1'
+export const MCP_CLIENT_VERSION = '0.10.2'
 
 /**
  * A form / import payload this plugin can explain to a human.
@@ -262,6 +262,20 @@ export interface McpManagerState {
   readonly servers: readonly McpServerView[]
   /** dsh-mcp-client rows living outside the managed block. */
   readonly unmanaged: readonly McpUnmanagedView[]
+  /** Whether the permission gate can actually enforce the saved policy. */
+  readonly gate: McpGateHealth
+}
+
+/**
+ * Health of the Host-side permission gate.
+ *
+ * `active` says the tool seams are installed. A `reason` means they are not
+ * enforcing visibility right now (or cannot be read), which the page must show:
+ * a policy that silently does nothing is worse than no policy at all.
+ */
+export interface McpGateHealth {
+  readonly active: boolean
+  readonly reason?: string
 }
 
 /** Create / update payload from the form. */
