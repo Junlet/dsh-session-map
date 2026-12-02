@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <title>工具审批弹窗</title>
+  <meta name="design-schema" content="3.0">
+  <style>*,*::before,*::after{box-sizing:border-box}
+*{margin:0}
+img{display:block}
+svg:not([data-fill]) > :not([fill]):not([stroke]){fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+:root{
+  --color-bg:#0b0d12;
+  --color-surface:#151920;
+  --color-surface-2:#1a2029;
+  --color-surface-3:#12161d;
+  --color-ink:#e8ecf3;
+  --color-muted:#9aa4b2;
+  --color-faint:#6f7a8a;
+  --color-line:#2a313d;
+  --color-line-strong:#343c4a;
+  --color-accent:#6ea8fe;
+  --color-accent-soft:#1f2c42;
+  --color-warn:#f0b35b;
+  --color-warn-soft:#2a2114;
+  --color-warn-line:#4a3a1c;
+  --color-danger:#f2777a;
+  --color-success:#5ad19a;
+  --space-xs:4px;
+  --space-sm:8px;
+  --space-md:16px;
+  --space-lg:24px;
+  --space-xl:32px;
+  --radius-sm:8px;
+  --radius-md:12px;
+  --radius-lg:16px;
+  --radius-full:9999px;
+  --size-caption:11px;
+  --size-label:12px;
+  --size-body:13px;
+  --size-title:20px;
+  --font-body:Inter, "PingFang SC", system-ui, sans-serif;
+  --font-mono:ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --shadow-card:0 24px 64px #00000080;
+}</style>
+  <style>section[data-type="page"]{ margin:0 0 24px }</style>
+</head>
+<body>
+
+<!-- ============ PAGE 1 · 标准「问我」审批 ============ -->
+<section data-id="approval" data-type="page" data-name="审批 · 问我" data-canvas="0,0" style="width:1440px;height:900px;overflow:hidden;background-color:#0b0d12">
+  <div data-id="approval__app" data-type="frame" style="display:flex;flex-direction:column;width:100%;height:100%">
+    <div data-id="approval__topbar" data-type="frame" style="display:flex;align-items:center;justify-content:space-between;height:56px;padding:0 28px;flex-shrink:0;border-width:0 0 1px 0;border-style:solid;border-color:#20252e">
+      <div data-id="approval__brand" data-type="frame" style="display:flex;align-items:center;gap:10px">
+        <div data-id="approval__brandMark" data-type="frame" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;background-color:#6ea8fe;border-radius:6px">
+          <p data-id="approval__brandMarkText" data-type="text" style="font-size:11px;font-weight:700;color:#0b0d12">D</p>
+        </div>
+        <p data-id="approval__brandName" data-type="text" style="font-size:13px;font-weight:600;color:#c8d0dc">DeepSeek Harness</p>
+        <div data-id="approval__brandDot" data-type="shape" data-kind="ellipse" style="width:3px;height:3px;background-color:#4a5260;border-radius:50%"></div>
+        <p data-id="approval__sessionTitle" data-type="text" style="font-size:12px;color:#7f8a9b">查看 MCP 代码</p>
+      </div>
+      <div data-id="approval__topbarRight" data-type="frame" style="display:flex;align-items:center;gap:10px">
+        <div data-id="approval__modeChip" data-type="frame" style="display:flex;align-items:center;gap:6px;padding:4px 9px;background-color:#171c25;border:1px solid #2a313d;border-radius:9999px">
+          <div data-id="approval__modeDot" data-type="shape" data-kind="ellipse" style="width:6px;height:6px;background-color:#5ad19a;border-radius:50%"></div>
+          <p data-id="approval__modeText" data-type="text" style="font-size:11px;color:#9aa4b2">工作区内修改</p>
+        </div>
+        <div data-id="approval__avatar" data-type="shape" data-kind="ellipse" style="width:26px;height:26px;background-color:#2a3441;border-radius:50%"></div>
+      </div>
+    </div>
+
+    <div data-id="approval__main" data-type="frame" style="display:flex;flex-direction:column;align-items:center;flex:1;overflow:hidden;padding:26px 0 10px">
+      <div data-id="approval__chat" data-type="frame" style="display:flex;flex-direction:column;width:860px;gap:16px">
+        <div data-id="approval__userRow" data-type="frame" style="display:flex;justify-content:flex-end">
+          <div data-id="approval__userBubble" data-type="frame" style="display:flex;max-width:600px;padding:11px 14px;background-color:#1c2532;border:1px solid #2a3441;border-radius:14px">
+            <p data-id="approval__userText" data-type="text" style="font-size:13px;line-height:1.55;color:#dfe5ee">帮我查一下 3080 端口现在被哪个进程占着，然后看看这个进程的启动参数。</p>
+          </div>
+        </div>
+        <div data-id="approval__assistantRow" data-type="frame" style="display:flex;align-items:flex-start;gap:10px">
+          <div data-id="approval__assistantAvatar" data-type="frame" style="display:flex;align-items:center;justify-content:center;width:26px;height:26px;background-color:#22324a;border-radius:9999px;flex-shrink:0">
+            <p data-id="approval__assistantAvatarText" data-type="text" style="font-size:10px;font-weight:700;color:#8ab4ff">D</p>
+          </div>
+          <div data-id="approval__assistantTextWrap" data-type="frame" style="display:flex;flex-direction:column;gap:8px;padding:2px 0 0">
+            <p data-id="approval__assistantText" data-type="text" style="font-size:13px;line-height:1.6;color:#aab4c2">可以。motty-hosts 上的 terminal_exec 被设为「问我」，所以需要你确认这次调用。</p>
+            <div data-id="approval__toolLine" data-type="frame" style="display:flex;align-items:center;gap:8px">
+              <p data-id="approval__toolLineName" data-type="text" style="font-size:11px;color:#7f8a9b;font-family:var(--font-mono)">mcp__motty-hosts__terminal_exec</p>
+              <div data-id="approval__toolLineChip" data-type="frame" style="display:flex;padding:2px 7px;background-color:#2a2114;border:1px solid #4a3a1c;border-radius:9999px">
+                <p data-id="approval__toolLineChipText" data-type="text" style="font-size:10px;font-weight:600;color:#f0b35b">等待审批</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div data-id="approval__composer" data-type="frame" style="display:flex;justify-content:center;padding:0 24px 26px;flex-shrink:0">
+      <div data-id="approval__card" data-type="frame" style="display:flex;flex-direction:column;width:820px;overflow:hidden;background-color:#151920;border:1px solid #2c333f;border-radius:16px;box-shadow:0 24px 64px #00000080">
+        <div data-id="approval__cardHead" data-type="frame" style="display:flex;align-items:center;gap:10px;height:48px;padding:0 20px;flex-shrink:0;background-color:#1a2029;border-width:0 0 1px 0;border-style:solid;border-color:#2a313d">
+          <div data-id="approval__headDot" data-type="shape" data-kind="ellipse" style="width:8px;height:8px;background-color:#f0b35b;border-radius:50%"></div>
+          <p data-id="approval__headLabel" data-type="text" style="font-size:12px;font-weight:600;color:#f0b35b">等待审批</p>
+          <div data-id="approval__headDivider" data-type="shape" data-kind="rect" style="width:1px;height:12px;background-color:#333b48"></div>
+          <p data-id="approval__headKind" data-type="text" style="font-size:12px;color:#8d97a6">MCP 工具</p>
+          <div data-id="approval__headSpacer" data-type="frame" style="flex:1 1 0%"></div>
+          <p data-id="approval__headCount" data-type="text" style="font-size:11px;color:#8f9aa9">1 / 1</p>
+          <p data-id="approval__headKeys" data-type="text" style="font-size:11px;color:#8f9aa9">Esc 拒绝 · Enter 允许一次</p>
+        </div>
+
+        <div data-id="approval__body" data-type="frame" style="display:flex;flex-direction:column;gap:16px;padding:20px">
+          <div data-id="approval__subject" data-type="frame" style="display:flex;align-items:center;gap:12px">
+            <div data-id="approval__serverAvatar" data-type="frame" style="display:flex;align-items:center;justify-content:center;width:42px;height:42px;background-color:#22324a;border-radius:12px;flex-shrink:0">
+              <p data-id="approval__serverAvatarText" data-type="text" style="font-size:16px;font-weight:700;color:#8ab4ff">M</p>
+            </div>
+            <div data-id="approval__subjectText" data-type="frame" style="display:flex;flex-direction:column;gap:3px;flex:1 1 0%">
+              <div data-id="approval__subjectNameRow" data-type="frame" style="display:flex;align-items:center;gap:8px">
+                <p data-id="approval__serverName" data-type="text" style="font-size:15px;font-weight:700;color:#e8ecf3">motty-hosts</p>
+                <div data-id="approval__transportChip" data-type="frame" style="display:flex;padding:2px 7px;background-color:#1f2937;border-radius:9999px">
+                  <p data-id="approval__transportText" data-type="text" style="font-size:10px;font-weight:600;color:#9fb3c8">stdio</p>
+                </div>
+              </div>
+              <p data-id="approval__namespace" data-type="text" style="font-size:11px;color:#7f8a9b;font-family:var(--font-mono)">mcp__motty-hosts__terminal_exec</p>
+            </div>
+            <div data-id="approval__permChip" data-type="frame" style="display:flex;padding:4px 9px;background-color:#2a2114;border:1px solid #4a3a1c;border-radius:9999px">
+              <p data-id="approval__permChipText" data-type="text" style="font-size:11px;font-weight:600;color:#f0b35b">工具权限 · 问我</p>
+            </div>
+          </div>
+
+          <div data-id="approval__headlineBlock" data-type="frame" style="display:flex;flex-direction:column;gap:5px">
+            <p data-id="approval__headline" data-type="text" style="font-size:20px;font-weight:700;color:#e8ecf3">允许运行 terminal_exec？</p>
+            <p data-id="approval__description" data-type="text" style="font-size:13px;line-height:1.55;color:#a7b0bf">该工具被设为「问我」，批准只影响这一次调用；模型会继续执行并读取命令输出。</p>
+          </div>
+
+          <div data-id="approval__params" data-type="frame" style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;background-color:#0f1319;border:1px solid #262d38;border-radius:12px">
+            <div data-id="approval__paramsHead" data-type="frame" style="display:flex;align-items:center;justify-content:space-between">
+              <p data-id="approval__paramsTitle" data-type="text" style="font-size:11px;font-weight:600;color:#9aa4b2">请求参数</p>
+              <p data-id="approval__paramsHint" data-type="text" style="font-size:10px;color:#8f9aa9">由模型生成，执行前请核对</p>
+            </div>
+            <div data-id="approval__paramRow1" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+              <p data-id="approval__paramKey1" data-type="text" style="width:86px;font-size:11px;color:#7f8a9b;font-family:var(--font-mono)">command</p>
+              <p data-id="approval__paramVal1" data-type="text" style="font-size:12px;color:#e8ecf3;font-family:var(--font-mono)">lsof -i :3080</p>
+            </div>
+            <div data-id="approval__paramRow2" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+              <p data-id="approval__paramKey2" data-type="text" style="width:86px;font-size:11px;color:#7f8a9b;font-family:var(--font-mono)">session</p>
+              <p data-id="approval__paramVal2" data-type="text" style="font-size:12px;color:#e8ecf3;font-family:var(--font-mono)">web</p>
+            </div>
+            <div data-id="approval__paramRow3" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+              <p data-id="approval__paramKey3" data-type="text" style="width:86px;font-size:11px;color:#7f8a9b;font-family:var(--font-mono)">timeout</p>
+              <p data-id="approval__paramVal3" data-type="text" style="font-size:12px;color:#e8ecf3;font-family:var(--font-mono)">30s</p>
+            </div>
+          </div>
+
+          <div data-id="approval__source" data-type="frame" style="display:flex;align-items:center;gap:8px">
+            <p data-id="approval__sourceLabel" data-type="text" style="font-size:11px;color:#8f9aa9">来源</p>
+            <p data-id="approval__sourceValue" data-type="text" style="font-size:12px;color:#b9c2cf">MCP 服务器 motty-hosts</p>
+            <div data-id="approval__sourceDivider" data-type="shape" data-kind="ellipse" style="width:3px;height:3px;background-color:#4a5260;border-radius:50%"></div>
+            <p data-id="approval__sourceRule" data-type="text" style="font-size:12px;color:#f0b35b">工具权限：问我</p>
+            <div data-id="approval__sourceSpacer" data-type="frame" style="flex:1 1 0%"></div>
+            <p data-id="approval__sourceLink" data-type="text" style="font-size:12px;color:#6ea8fe">去 MCP 页调整</p>
+          </div>
+        </div>
+
+        <div data-id="approval__actions" data-type="frame" style="display:flex;align-items:center;gap:10px;padding:14px 20px;flex-shrink:0;background-color:#12161d;border-width:1px 0 0 0;border-style:solid;border-color:#262d38">
+          <div data-id="approval__alwaysNote" data-type="frame" style="display:flex;flex:1 1 0%">
+            <p data-id="approval__alwaysNoteText" data-type="text" style="font-size:11px;color:#78828f">「总是放行」会把该工具权限改为「放行」，可随时改回</p>
+          </div>
+          <div data-id="approval__rejectBtn" data-type="frame" style="display:flex;align-items:center;justify-content:center;height:36px;padding:0 16px;border:1px solid #4a2f35;border-radius:9px">
+            <p data-id="approval__rejectText" data-type="text" style="font-size:12px;font-weight:600;color:#f2777a">拒绝</p>
+          </div>
+          <div data-id="approval__allowOnceBtn" data-type="frame" style="display:flex;align-items:center;justify-content:center;height:36px;padding:0 16px;background-color:#1b212b;border:1px solid #3a424f;border-radius:9px">
+            <p data-id="approval__allowOnceText" data-type="text" style="font-size:12px;font-weight:600;color:#e8ecf3">允许一次</p>
+          </div>
+          <div data-id="approval__allowAlwaysBtn" data-type="frame" style="display:flex;align-items:center;justify-content:center;height:36px;padding:0 18px;background-color:#6ea8fe;border-radius:9px">
+            <p data-id="approval__allowAlwaysText" data-type="text" style="font-size:12px;font-weight:700;color:#0b0d12">总是放行</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ PAGE 2 · 总是放行确认 ============ -->
+<section data-id="always" data-type="page" data-name="总是放行 · 确认" data-canvas="1500,0" style="width:1440px;height:900px;overflow:hidden;background-color:#0b0d12">
+  <div data-id="always__app" data-type="frame" style="display:flex;flex-direction:column;width:100%;height:100%">
+    <div data-id="always__topbar" data-type="frame" style="display:flex;align-items:center;justify-content:space-between;height:56px;padding:0 28px;flex-shrink:0;border-width:0 0 1px 0;border-style:solid;border-color:#20252e">
+      <div data-id="always__brand" data-type="frame" style="display:flex;align-items:center;gap:10px">
+        <div data-id="always__brandMark" data-type="frame" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;background-color:#6ea8fe;border-radius:6px">
+          <p data-id="always__brandMarkText" data-type="text" style="font-size:11px;font-weight:700;color:#0b0d12">D</p>
+        </div>
+        <p data-id="always__brandName" data-type="text" style="font-size:13px;font-weight:600;color:#c8d0dc">DeepSeek Harness</p>
+        <div data-id="always__brandDot" data-type="shape" data-kind="ellipse" style="width:3px;height:3px;background-color:#4a5260;border-radius:50%"></div>
+        <p data-id="always__sessionTitle" data-type="text" style="font-size:12px;color:#7f8a9b">查看 MCP 代码</p>
+      </div>
+      <div data-id="always__topbarRight" data-type="frame" style="display:flex;align-items:center;gap:10px">
+        <div data-id="always__modeChip" data-type="frame" style="display:flex;align-items:center;gap:6px;padding:4px 9px;background-color:#171c25;border:1px solid #2a313d;border-radius:9999px">
+          <div data-id="always__modeDot" data-type="shape" data-kind="ellipse" style="width:6px;height:6px;background-color:#5ad19a;border-radius:50%"></div>
+          <p data-id="always__modeText" data-type="text" style="font-size:11px;color:#9aa4b2">工作区内修改</p>
+        </div>
+        <div data-id="always__avatar" data-type="shape" data-kind="ellipse" style="width:26px;height:26px;background-color:#2a3441;border-radius:50%"></div>
+      </div>
+    </div>
+
+    <div data-id="always__main" data-type="frame" style="display:flex;flex-direction:column;align-items:center;flex:1;overflow:hidden;padding:26px 0 10px">
+      <div data-id="always__chat" data-type="frame" style="display:flex;flex-direction:column;width:860px;gap:16px">
+        <div data-id="always__userRow" data-type="frame" style="display:flex;justify-content:flex-end">
+          <div data-id="always__userBubble" data-type="frame" style="display:flex;max-width:600px;padding:11px 14px;background-color:#1c2532;border:1px solid #2a3441;border-radius:14px">
+            <p data-id="always__userText" data-type="text" style="font-size:13px;line-height:1.55;color:#dfe5ee">帮我查一下 3080 端口现在被哪个进程占着，然后看看这个进程的启动参数。</p>
+          </div>
+        </div>
+        <div data-id="always__assistantRow" data-type="frame" style="display:flex;align-items:flex-start;gap:10px">
+          <div data-id="always__assistantAvatar" data-type="frame" style="display:flex;align-items:center;justify-content:center;width:26px;height:26px;background-color:#22324a;border-radius:9999px;flex-shrink:0">
+            <p data-id="always__assistantAvatarText" data-type="text" style="font-size:10px;font-weight:700;color:#8ab4ff">D</p>
+          </div>
+          <div data-id="always__assistantTextWrap" data-type="frame" style="display:flex;flex-direction:column;gap:8px;padding:2px 0 0">
+            <p data-id="always__assistantText" data-type="text" style="font-size:13px;line-height:1.6;color:#aab4c2">可以。motty-hosts 上的 terminal_exec 被设为「问我」，所以需要你确认这次调用。</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div data-id="always__composer" data-type="frame" style="display:flex;justify-content:center;padding:0 24px 26px;flex-shrink:0">
+      <div data-id="always__card" data-type="frame" style="display:flex;flex-direction:column;width:780px;overflow:hidden;background-color:#151920;border:1px solid #2c333f;border-radius:16px;box-shadow:0 24px 64px #00000080">
+        <div data-id="always__cardHead" data-type="frame" style="display:flex;align-items:center;gap:10px;height:48px;padding:0 20px;flex-shrink:0;background-color:#1a2029;border-width:0 0 1px 0;border-style:solid;border-color:#2a313d">
+          <div data-id="always__headDot" data-type="shape" data-kind="ellipse" style="width:8px;height:8px;background-color:#6ea8fe;border-radius:50%"></div>
+          <p data-id="always__headLabel" data-type="text" style="font-size:12px;font-weight:600;color:#6ea8fe">确认权限变更</p>
+          <div data-id="always__headDivider" data-type="shape" data-kind="rect" style="width:1px;height:12px;background-color:#333b48"></div>
+          <p data-id="always__headKind" data-type="text" style="font-size:12px;color:#8d97a6">总是放行 · MCP 工具</p>
+          <div data-id="always__headSpacer" data-type="frame" style="flex:1 1 0%"></div>
+          <p data-id="always__headBack" data-type="text" style="font-size:11px;color:#6ea8fe">← 返回审批</p>
+        </div>
+
+        <div data-id="always__body" data-type="frame" style="display:flex;flex-direction:column;gap:16px;padding:20px">
+          <div data-id="always__headlineBlock" data-type="frame" style="display:flex;flex-direction:column;gap:5px">
+            <p data-id="always__headline" data-type="text" style="font-size:20px;font-weight:700;color:#e8ecf3">总是放行 terminal_exec？</p>
+            <p data-id="always__description" data-type="text" style="font-size:13px;line-height:1.55;color:#a7b0bf">这次调用会立即执行，同时把这台服务器的这个工具权限从「问我」改成「放行」；以后不再弹窗，其他工具不受影响。</p>
+          </div>
+
+          <div data-id="always__rule" data-type="frame" style="display:flex;flex-direction:column;gap:10px;padding:14px;background-color:#0f1319;border:1px solid #262d38;border-radius:12px">
+            <div data-id="always__ruleHead" data-type="frame" style="display:flex;align-items:center;justify-content:space-between">
+              <p data-id="always__ruleTitle" data-type="text" style="font-size:11px;font-weight:600;color:#9aa4b2">将写入的规则</p>
+              <div data-id="always__ruleChip" data-type="frame" style="display:flex;padding:3px 8px;background-color:#13251d;border:1px solid #235c43;border-radius:9999px">
+                <p data-id="always__ruleChipText" data-type="text" style="font-size:10px;font-weight:600;color:#5ad19a">放行</p>
+              </div>
+            </div>
+            <div data-id="always__ruleRow1" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+              <p data-id="always__ruleKey1" data-type="text" style="width:64px;font-size:11px;color:#7f8a9b">服务器</p>
+              <p data-id="always__ruleVal1" data-type="text" style="font-size:12px;color:#e8ecf3;font-family:var(--font-mono)">motty-hosts</p>
+            </div>
+            <div data-id="always__ruleRow2" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+              <p data-id="always__ruleKey2" data-type="text" style="width:64px;font-size:11px;color:#7f8a9b">工具</p>
+              <p data-id="always__ruleVal2" data-type="text" style="font-size:12px;color:#e8ecf3;font-family:var(--font-mono)">terminal_exec</p>
+            </div><div data-id="always__ruleRowPerm" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+  <p data-id="always__ruleKeyPerm" data-type="text" style="width:64px;font-size:11px;color:#7f8a9b">权限</p>
+  <p data-id="always__ruleValPerm" data-type="text" style="font-size:12px;color:#5ad19a">问我 → 放行</p>
+</div>
+            <div data-id="always__ruleRow3" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+              <p data-id="always__ruleKey3" data-type="text" style="width:64px;font-size:11px;color:#7f8a9b">写入</p>
+              <p data-id="always__ruleVal3" data-type="text" style="font-size:12px;color:#e8ecf3;font-family:var(--font-mono)">mcp-tool-policy.json</p>
+            </div>
+            <div data-id="always__ruleRow4" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+              <p data-id="always__ruleKey4" data-type="text" style="width:64px;font-size:11px;color:#7f8a9b">生效</p>
+              <p data-id="always__ruleVal4" data-type="text" style="font-size:12px;color:#e8ecf3">下一次调用直接执行，不再弹窗</p>
+            </div>
+          </div>
+
+          <div data-id="always__note" data-type="frame" style="display:flex;align-items:flex-start;gap:9px;padding:11px 12px;background-color:#2a2114;border:1px solid #4a3a1c;border-radius:10px">
+            <div data-id="always__noteIcon" data-type="shape" data-kind="ellipse" style="width:6px;height:6px;background-color:#f0b35b;flex-shrink:0;border-radius:50%"></div>
+            <p data-id="always__noteText" data-type="text" style="font-size:11.5px;line-height:1.55;color:#cbb07a">这是持久化设置：重启 DSH 后仍然生效。以后可在 MCP 页把这一项改回「问我」或「禁止」。</p>
+          </div>
+        </div>
+
+        <div data-id="always__actions" data-type="frame" style="display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:14px 20px;flex-shrink:0;background-color:#12161d;border-width:1px 0 0 0;border-style:solid;border-color:#262d38">
+          <div data-id="always__cancelBtn" data-type="frame" style="display:flex;align-items:center;justify-content:center;height:36px;padding:0 16px;border:1px solid #3a424f;border-radius:9px">
+            <p data-id="always__cancelText" data-type="text" style="font-size:12px;font-weight:600;color:#c8d0dc">取消</p>
+          </div>
+          <div data-id="always__confirmBtn" data-type="frame" style="display:flex;align-items:center;justify-content:center;height:36px;padding:0 18px;background-color:#6ea8fe;border-radius:9px">
+            <p data-id="always__confirmText" data-type="text" style="font-size:12px;font-weight:700;color:#0b0d12">确认并总是放行</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ PAGE 3 · 完全权限模式 ============ -->
+<section data-id="full" data-type="page" data-name="完全权限模式" data-canvas="3000,0" style="width:1440px;height:900px;overflow:hidden;background-color:#0b0d12">
+  <div data-id="full__app" data-type="frame" style="display:flex;flex-direction:column;width:100%;height:100%">
+    <div data-id="full__topbar" data-type="frame" style="display:flex;align-items:center;justify-content:space-between;height:56px;padding:0 28px;flex-shrink:0;border-width:0 0 1px 0;border-style:solid;border-color:#20252e">
+      <div data-id="full__brand" data-type="frame" style="display:flex;align-items:center;gap:10px">
+        <div data-id="full__brandMark" data-type="frame" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;background-color:#6ea8fe;border-radius:6px">
+          <p data-id="full__brandMarkText" data-type="text" style="font-size:11px;font-weight:700;color:#0b0d12">D</p>
+        </div>
+        <p data-id="full__brandName" data-type="text" style="font-size:13px;font-weight:600;color:#c8d0dc">DeepSeek Harness</p>
+        <div data-id="full__brandDot" data-type="shape" data-kind="ellipse" style="width:3px;height:3px;background-color:#4a5260;border-radius:50%"></div>
+        <p data-id="full__sessionTitle" data-type="text" style="font-size:12px;color:#7f8a9b">查看 MCP 代码</p>
+      </div>
+      <div data-id="full__topbarRight" data-type="frame" style="display:flex;align-items:center;gap:10px">
+        <div data-id="full__modeChip" data-type="frame" style="display:flex;align-items:center;gap:6px;padding:4px 9px;background-color:#2a2114;border:1px solid #4a3a1c;border-radius:9999px">
+          <div data-id="full__modeDot" data-type="shape" data-kind="ellipse" style="width:6px;height:6px;background-color:#f0b35b;border-radius:50%"></div>
+          <p data-id="full__modeText" data-type="text" style="font-size:11px;font-weight:600;color:#f0b35b">完全权限</p>
+        </div>
+        <div data-id="full__avatar" data-type="shape" data-kind="ellipse" style="width:26px;height:26px;background-color:#2a3441;border-radius:50%"></div>
+      </div>
+    </div>
+
+    <div data-id="full__main" data-type="frame" style="display:flex;flex-direction:column;align-items:center;flex:1;overflow:hidden;padding:26px 0 10px">
+      <div data-id="full__chat" data-type="frame" style="display:flex;flex-direction:column;width:860px;gap:16px">
+        <div data-id="full__userRow" data-type="frame" style="display:flex;justify-content:flex-end">
+          <div data-id="full__userBubble" data-type="frame" style="display:flex;max-width:600px;padding:11px 14px;background-color:#1c2532;border:1px solid #2a3441;border-radius:14px">
+            <p data-id="full__userText" data-type="text" style="font-size:13px;line-height:1.55;color:#dfe5ee">看一下 dbx 里 users 表前 5 行，确认邮箱字段的格式。</p>
+          </div>
+        </div>
+        <div data-id="full__assistantRow" data-type="frame" style="display:flex;align-items:flex-start;gap:10px">
+          <div data-id="full__assistantAvatar" data-type="frame" style="display:flex;align-items:center;justify-content:center;width:26px;height:26px;background-color:#22324a;border-radius:9999px;flex-shrink:0">
+            <p data-id="full__assistantAvatarText" data-type="text" style="font-size:10px;font-weight:700;color:#8ab4ff">D</p>
+          </div>
+          <div data-id="full__assistantTextWrap" data-type="frame" style="display:flex;flex-direction:column;gap:8px;padding:2px 0 0">
+            <p data-id="full__assistantText" data-type="text" style="font-size:13px;line-height:1.6;color:#aab4c2">完全权限模式下，已设为「放行」的 bash 直接执行了；dbx_execute_query 是「问我」，所以仍然需要你确认。</p>
+            <div data-id="full__autoLine" data-type="frame" style="display:flex;align-items:center;gap:8px">
+              <p data-id="full__autoLineName" data-type="text" style="font-size:11px;color:#7f8a9b;font-family:var(--font-mono)">bash · ls -la</p>
+              <div data-id="full__autoLineChip" data-type="frame" style="display:flex;padding:2px 7px;background-color:#13251d;border:1px solid #235c43;border-radius:9999px">
+                <p data-id="full__autoLineChipText" data-type="text" style="font-size:10px;font-weight:600;color:#5ad19a">已自动放行 · 权限：放行</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div data-id="full__composer" data-type="frame" style="display:flex;justify-content:center;padding:0 24px 26px;flex-shrink:0">
+      <div data-id="full__card" data-type="frame" style="display:flex;flex-direction:column;width:820px;overflow:hidden;background-color:#151920;border:1px solid #2c333f;border-radius:16px;box-shadow:0 24px 64px #00000080">
+        <div data-id="full__banner" data-type="frame" style="display:flex;align-items:center;gap:9px;padding:10px 20px;flex-shrink:0;background-color:#2a2114;border-width:0 0 1px 0;border-style:solid;border-color:#4a3a1c">
+          <div data-id="full__bannerDot" data-type="shape" data-kind="ellipse" style="width:7px;height:7px;background-color:#f0b35b;flex-shrink:0;border-radius:50%"></div>
+          <p data-id="full__bannerTitle" data-type="text" style="font-size:12px;font-weight:700;color:#f0b35b">完全权限模式</p>
+          <p data-id="full__bannerText" data-type="text" style="font-size:11.5px;color:#cbb07a">DSH 审批策略为「从不询问」；此弹窗会覆盖它，只处理工具权限为「问我」的调用。</p>
+          <div data-id="full__bannerSpacer" data-type="frame" style="flex:1 1 0%"></div>
+          <p data-id="full__bannerHint" data-type="text" style="font-size:11px;color:#cbb07a">放行 · 直接执行</p>
+        </div>
+
+        <div data-id="full__cardHead" data-type="frame" style="display:flex;align-items:center;gap:10px;height:48px;padding:0 20px;flex-shrink:0;background-color:#1a2029;border-width:0 0 1px 0;border-style:solid;border-color:#2a313d">
+          <div data-id="full__headDot" data-type="shape" data-kind="ellipse" style="width:8px;height:8px;background-color:#f0b35b;border-radius:50%"></div>
+          <p data-id="full__headLabel" data-type="text" style="font-size:12px;font-weight:600;color:#f0b35b">等待审批</p>
+          <div data-id="full__headDivider" data-type="shape" data-kind="rect" style="width:1px;height:12px;background-color:#333b48"></div>
+          <p data-id="full__headKind" data-type="text" style="font-size:12px;color:#8d97a6">MCP 工具</p>
+          <div data-id="full__headSpacer" data-type="frame" style="flex:1 1 0%"></div>
+          <p data-id="full__headCount" data-type="text" style="font-size:11px;color:#8f9aa9">1 / 1</p>
+        </div>
+
+        <div data-id="full__body" data-type="frame" style="display:flex;flex-direction:column;gap:16px;padding:20px">
+          <div data-id="full__subject" data-type="frame" style="display:flex;align-items:center;gap:12px">
+            <div data-id="full__serverAvatar" data-type="frame" style="display:flex;align-items:center;justify-content:center;width:42px;height:42px;background-color:#2a2436;border-radius:12px;flex-shrink:0">
+              <p data-id="full__serverAvatarText" data-type="text" style="font-size:16px;font-weight:700;color:#c4a7ff">D</p>
+            </div>
+            <div data-id="full__subjectText" data-type="frame" style="display:flex;flex-direction:column;gap:3px;flex:1 1 0%">
+              <div data-id="full__subjectNameRow" data-type="frame" style="display:flex;align-items:center;gap:8px">
+                <p data-id="full__serverName" data-type="text" style="font-size:15px;font-weight:700;color:#e8ecf3">dbx</p>
+                <div data-id="full__transportChip" data-type="frame" style="display:flex;padding:2px 7px;background-color:#1f2937;border-radius:9999px">
+                  <p data-id="full__transportText" data-type="text" style="font-size:10px;font-weight:600;color:#9fb3c8">stdio</p>
+                </div>
+              </div>
+              <p data-id="full__namespace" data-type="text" style="font-size:11px;color:#7f8a9b;font-family:var(--font-mono)">mcp__dbx__dbx_execute_query</p>
+            </div>
+            <div data-id="full__permChip" data-type="frame" style="display:flex;padding:4px 9px;background-color:#2a2114;border:1px solid #4a3a1c;border-radius:9999px">
+              <p data-id="full__permChipText" data-type="text" style="font-size:11px;font-weight:600;color:#f0b35b">工具权限 · 问我</p>
+            </div>
+          </div>
+
+          <div data-id="full__headlineBlock" data-type="frame" style="display:flex;flex-direction:column;gap:5px">
+            <p data-id="full__headline" data-type="text" style="font-size:20px;font-weight:700;color:#e8ecf3">允许执行 dbx_execute_query？</p>
+            <p data-id="full__description" data-type="text" style="font-size:13px;line-height:1.55;color:#a7b0bf">完全权限模式不会替这个工具做决定。它仍按「问我」停在这里，等你选择。</p>
+          </div>
+
+          <div data-id="full__params" data-type="frame" style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;background-color:#0f1319;border:1px solid #262d38;border-radius:12px">
+            <div data-id="full__paramsHead" data-type="frame" style="display:flex;align-items:center;justify-content:space-between">
+              <p data-id="full__paramsTitle" data-type="text" style="font-size:11px;font-weight:600;color:#9aa4b2">请求参数</p>
+              <p data-id="full__paramsHint" data-type="text" style="font-size:10px;color:#8f9aa9">只读查询 · 5 行</p>
+            </div>
+            <div data-id="full__paramRow1" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+              <p data-id="full__paramKey1" data-type="text" style="width:86px;font-size:11px;color:#7f8a9b;font-family:var(--font-mono)">connection</p>
+              <p data-id="full__paramVal1" data-type="text" style="font-size:12px;color:#e8ecf3;font-family:var(--font-mono)">prod-mysql</p>
+            </div>
+            <div data-id="full__paramRow2" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+              <p data-id="full__paramKey2" data-type="text" style="width:86px;font-size:11px;color:#7f8a9b;font-family:var(--font-mono)">sql</p>
+              <p data-id="full__paramVal2" data-type="text" style="font-size:12px;color:#e8ecf3;font-family:var(--font-mono)">SELECT id, email FROM users LIMIT 5</p>
+            </div>
+            <div data-id="full__paramRow3" data-type="frame" style="display:flex;align-items:baseline;gap:14px">
+              <p data-id="full__paramKey3" data-type="text" style="width:86px;font-size:11px;color:#7f8a9b;font-family:var(--font-mono)">database</p>
+              <p data-id="full__paramVal3" data-type="text" style="font-size:12px;color:#e8ecf3;font-family:var(--font-mono)">app</p>
+            </div>
+          </div>
+
+          <div data-id="full__source" data-type="frame" style="display:flex;align-items:center;gap:8px">
+            <p data-id="full__sourceLabel" data-type="text" style="font-size:11px;color:#8f9aa9">来源</p>
+            <p data-id="full__sourceValue" data-type="text" style="font-size:12px;color:#b9c2cf">MCP 服务器 dbx</p>
+            <div data-id="full__sourceDivider" data-type="shape" data-kind="ellipse" style="width:3px;height:3px;background-color:#4a5260;border-radius:50%"></div>
+            <p data-id="full__sourceRule" data-type="text" style="font-size:12px;color:#f0b35b">工具权限：问我</p>
+            <div data-id="full__sourceSpacer" data-type="frame" style="flex:1 1 0%"></div>
+            <p data-id="full__sourceLink" data-type="text" style="font-size:12px;color:#6ea8fe">去 MCP 页调整</p>
+          </div>
+        </div>
+
+        <div data-id="full__actions" data-type="frame" style="display:flex;align-items:center;gap:10px;padding:14px 20px;flex-shrink:0;background-color:#12161d;border-width:1px 0 0 0;border-style:solid;border-color:#262d38">
+          <div data-id="full__alwaysNote" data-type="frame" style="display:flex;flex:1 1 0%">
+            <p data-id="full__alwaysNoteText" data-type="text" style="font-size:11px;color:#78828f">拒绝只影响这一次；总是放行会把该工具权限改成「放行」</p>
+          </div>
+          <div data-id="full__rejectBtn" data-type="frame" style="display:flex;align-items:center;justify-content:center;height:36px;padding:0 16px;border:1px solid #4a2f35;border-radius:9px">
+            <p data-id="full__rejectText" data-type="text" style="font-size:12px;font-weight:600;color:#f2777a">拒绝</p>
+          </div>
+          <div data-id="full__allowOnceBtn" data-type="frame" style="display:flex;align-items:center;justify-content:center;height:36px;padding:0 16px;background-color:#1b212b;border:1px solid #3a424f;border-radius:9px">
+            <p data-id="full__allowOnceText" data-type="text" style="font-size:12px;font-weight:600;color:#e8ecf3">允许一次</p>
+          </div>
+          <div data-id="full__allowAlwaysBtn" data-type="frame" style="display:flex;align-items:center;justify-content:center;height:36px;padding:0 18px;background-color:#6ea8fe;border-radius:9px">
+            <p data-id="full__allowAlwaysText" data-type="text" style="font-size:12px;font-weight:700;color:#0b0d12">总是放行</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>

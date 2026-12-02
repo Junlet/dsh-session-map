@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { installMcpToolGate, mcpGateHealth, reloadGatePolicy } from './gate'
+import { answerPendingApproval, clearPendingApprovals, listPendingApprovals } from './approval-broker'
+import { readPolicy } from './policy'
 import { writePolicy } from './policy'
 
 /**
@@ -59,14 +61,103 @@ function harness(
     inject: (_deps: readonly string[], callback: (inner: unknown) => void) => { callback(scope) },
     effect: (callback: () => unknown) => { callback() },
   }
+  const call = async (name: string, ...args: unknown[]): Promise<unknown[]> => {
+    const results: unknown[] = []
+    for (const listener of listeners.get(name) ?? []) results.push(await listener(...args))
+    return results
+  }
+
   return {
     calls,
     scope,
     emit,
+    call,
     failReads: (value: boolean) => { failReads = value },
     disposals: () => disposals,
   }
 }
+
+afterEach(() => {
+  clearPendingApprovals()
+})
+
+describe('custom approval takeover', () => {
+  it('holds an ask until the card answers, and rejects with deny', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-gate-'))
+    try {
+      await writePolicy(dir, {
+        version: 1,
+        servers: { srv: { fallback: 'deny', tools: { b: 'ask' } } },
+      })
+      await reloadGatePolicy(dir)
+
+      const h = harness(['mcp__srv__b'])
+      installMcpToolGate(h.scope as unknown as Context, dir)
+      const next = vi.fn(async () => ({ kind: 'allow' }))
+      const running = h.call(
+        'tools/pre-execute',
+        {
+          name: 'mcp__srv__b',
+          arguments: { command: 'lsof -i :3080' },
+          agent: { id: 'sess-gate' },
+          signal: new AbortController().signal,
+        },
+        next,
+      )
+
+      await vi.waitFor(() => {
+        expect(listPendingApprovals('sess-gate')).toHaveLength(1)
+      })
+      const [pending] = listPendingApprovals('sess-gate')
+      expect(pending?.tool).toBe('b')
+      expect(pending?.fields).toEqual([{ key: 'command', value: 'lsof -i :3080' }])
+
+      answerPendingApproval(pending!.id, 'deny')
+      const result = (await running)[0] as { kind: string; reason?: string }
+      expect(result.kind).toBe('deny')
+      expect(result.reason).toContain('已拒绝')
+      expect(next).not.toHaveBeenCalled()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('writes allow and proceeds when the card answers always', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-gate-'))
+    try {
+      await writePolicy(dir, {
+        version: 1,
+        servers: { srv: { fallback: 'deny', tools: { b: 'ask' } } },
+      })
+      await reloadGatePolicy(dir)
+
+      const h = harness(['mcp__srv__b'])
+      installMcpToolGate(h.scope as unknown as Context, dir)
+      const next = vi.fn(async () => ({ kind: 'allow' }))
+      const running = h.call(
+        'tools/pre-execute',
+        {
+          name: 'mcp__srv__b',
+          arguments: {},
+          agent: { id: 'sess-always' },
+          signal: new AbortController().signal,
+        },
+        next,
+      )
+
+      await vi.waitFor(() => {
+        expect(listPendingApprovals('sess-always')).toHaveLength(1)
+      })
+      answerPendingApproval(listPendingApprovals('sess-always')[0]!.id, 'always')
+      const result = (await running)[0] as { kind: string }
+      expect(result.kind).toBe('allow')
+      expect(next).toHaveBeenCalledTimes(1)
+      expect((await readPolicy(dir)).servers.srv?.tools.b).toBe('allow')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('installMcpToolGate', () => {
   it('does not re-enter itself when restrict() emits tools/change synchronously', async () => {

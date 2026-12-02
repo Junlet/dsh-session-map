@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.11.0] — 2026-12-02
+
+### 新增
+
+- **自定义 MCP 工具审批弹窗**：设为「问我」的工具不再交给 DSH 的审批卡，而是停在本插件自己的全局弹窗上。弹窗显示服务器、工具、参数摘要与完整 JSON，提供「拒绝 / 允许一次 / 总是放行」三个动作；「总是放行」会二次确认，确认后把该工具的权限从「问我」改成「放行」并写入 `mcp-tool-policy.json`，以后不再询问。设计稿见 `docs/approval-panel.html`。
+- **完全权限模式仍按工具权限弹窗**：DSH 的「完全权限」预设会把审批策略设成 `never`，服务层在 answerer 之前就把所有 `ask` 拒掉。现在权限门在 `tools/pre-execute` 自己完成审批往返，因此「放行」的工具直接执行、「禁止」的工具被守卫拒绝，而「问我」的工具在完全权限模式下仍会弹出审批卡。
+
+### 内部
+
+- 新增 `mcp-manager/approval-broker.ts`：Host 侧待审批队列，按 session 过滤，支持超时、调用取消与拒绝兜底；新增 `/approvals`、`/approvals/answer` 路由。
+- 权限门的 ask 分支改为等待审批队列；「总是放行」在批准当前调用前写入策略并重载门。
+- 浏览器侧新增 `approval-overlay.ts`，注册到 `shell.overlay`，轮询待审批并按设计稿渲染；补 broker、gate 接管与路由测试。
+
 ## [0.10.2] — 2026-12-02
 
 ### 修复

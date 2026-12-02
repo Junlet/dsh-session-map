@@ -43,6 +43,7 @@ import {
   type McpPatchRow,
 } from './model'
 import { policyPath, readPolicy, writePolicy } from './policy'
+import { clearPendingApprovals, requestToolApproval } from './approval-broker'
 
 /** Directories created by one test, removed afterwards. */
 const created: string[] = []
@@ -51,6 +52,7 @@ afterEach(async () => {
   vi.unstubAllEnvs()
   clearProbeCache()
   clearOAuthFlows()
+  clearPendingApprovals()
   await Promise.all(created.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -433,6 +435,53 @@ describe('routes', () => {
     expect(removed.status).toBe(200)
     const removedBody = removed.json as { ok: boolean; state: McpManagerState }
     expect(removedBody.state.servers).toEqual([])
+  })
+
+  it('serves pending MCP approvals and accepts the browser answer', async () => {
+    await stubProfile()
+    const server = installRoutes()
+
+    const empty = await invokeRoute(server, { path: `${MCP_MANAGER_ROUTE}/approvals` })
+    expect(empty.status).toBe(200)
+    expect((empty.json as { approvals: unknown[] }).approvals).toEqual([])
+
+    const decision = requestToolApproval({
+      sessionId: 'sess-route',
+      server: 'dbx',
+      tool: 'dbx_execute_query',
+      toolName: 'mcp__dbx__dbx_execute_query',
+      arguments: { sql: 'SELECT 1' },
+    })
+    const listed = await invokeRoute(server, { path: `${MCP_MANAGER_ROUTE}/approvals` })
+    const pending = (listed.json as { approvals: Array<{ id: string; tool: string }> }).approvals
+    expect(pending).toHaveLength(1)
+    expect(pending[0]?.tool).toBe('dbx_execute_query')
+
+    const answered = await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/approvals/answer`,
+      body: { id: pending[0]!.id, decision: 'allow' },
+    })
+    expect(answered.status).toBe(200)
+    await expect(decision).resolves.toBe('allow')
+
+    const stale = await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/approvals/answer`,
+      body: { id: pending[0]!.id, decision: 'allow' },
+    })
+    expect(stale.status).toBe(404)
+  })
+
+  it('rejects an unknown approval decision', async () => {
+    await stubProfile()
+    const server = installRoutes()
+    const response = await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/approvals/answer`,
+      body: { id: 'anything', decision: 'maybe' },
+    })
+    expect(response.status).toBe(400)
   })
 
   it('imports and exports mcpServers JSON', async () => {

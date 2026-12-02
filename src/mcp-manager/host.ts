@@ -83,6 +83,7 @@ import {
   type OAuthMetadata,
 } from './oauth'
 import { mcpGateHealth, reloadGatePolicy } from './gate'
+import { answerPendingApproval, clearPendingApprovals, listPendingApprovals } from './approval-broker'
 import {
   isPermission,
   readPolicy,
@@ -200,6 +201,8 @@ const ENDPOINT_METHODS: Readonly<Record<string, string>> = {
   '/oauth/poll': 'GET',
   '/oauth/refresh': 'POST',
   '/tools': 'POST',
+  '/approvals': 'GET',
+  '/approvals/answer': 'POST',
 }
 
 /** Effect label the route registration is owned by. */
@@ -1890,6 +1893,37 @@ async function handleImport(
   })
 }
 
+/**
+ * List the tool calls waiting for this plugin's approval card.
+ * @param url - request URL, optionally carrying `sessionId`.
+ * @param response - route response.
+ */
+async function handleApprovals(url: URL, response: RouteResponse): Promise<void> {
+  const sessionId = nonEmptyString(url.searchParams.get('sessionId')) ?? undefined
+  sendJson(response, 200, { ok: true, approvals: listPendingApprovals(sessionId) })
+}
+
+/**
+ * Answer one pending approval from the browser card.
+ * @param request - POST body `{ id, decision }`.
+ * @param response - route response.
+ */
+async function handleApprovalAnswer(
+  request: RouteRequest,
+  response: RouteResponse,
+): Promise<void> {
+  const body = await readBodyRecord(request)
+  const id = requiredField(body, 'id')
+  const decision = body.decision
+  if (decision !== 'allow' && decision !== 'deny' && decision !== 'always') {
+    throw new McpHostError('bad-request', 'decision 必须是 allow / deny / always')
+  }
+  if (!answerPendingApproval(id, decision)) {
+    throw new McpHostError('not-found', '这次审批已经结束')
+  }
+  sendJson(response, 200, { ok: true })
+}
+
 async function handleExport(ctx: Context, response: RouteResponse): Promise<void> {
   const state = await buildManagerState(ctx)
   // Export uses masked views; re-read unmasked for fidelity of env/headers.
@@ -2332,6 +2366,12 @@ async function dispatch(
     case '/tools':
       await handleToolPolicy(ctx, request, response)
       return
+    case '/approvals':
+      await handleApprovals(url, response)
+      return
+    case '/approvals/answer':
+      await handleApprovalAnswer(request, response)
+      return
     default:
       throw new McpHostError('bad-request', `未知的接口：${method} ${url.pathname}`)
   }
@@ -2370,6 +2410,8 @@ export function installMcpManagerHost(ctx: Context): void {
     () => webServer.register({ kind: 'prefix', path: MCP_MANAGER_ROUTE, handler }),
     ROUTE_EFFECT_LABEL,
   )
+  // A plugin reload or Host teardown must not leave a tool waiting forever.
+  ctx.effect(() => () => { clearPendingApprovals() }, 'mcp-approval: settle pending')
 }
 
 /** Test-only probe cache clear. */

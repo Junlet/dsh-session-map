@@ -23,7 +23,8 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { watch } from 'node:fs'
-import { POLICY_FILE_NAME, readPolicy, permissionOf, type PolicyFile } from './policy'
+import { POLICY_FILE_NAME, readPolicy, permissionOf, updateServerPolicy, type PolicyFile } from './policy'
+import { requestToolApproval } from './approval-broker'
 import type { McpGateHealth, ToolPermission } from './model'
 
 /** Structural face of the tool registry this gate needs. */
@@ -45,6 +46,10 @@ interface ToolsLike {
 interface ToolCallLike {
   readonly name: string
   readonly arguments?: unknown
+  /** Session-backed agent identity, used to route the approval card. */
+  readonly agent?: { readonly id?: unknown }
+  /** Caller cancellation; an aborted call denies instead of leaving a card. */
+  readonly signal?: AbortSignal
 }
 
 /** Structural face of the agent registry. */
@@ -195,27 +200,6 @@ function decisionFor(name: string): {
 }
 
 /**
- * Render the arguments the approval card shows as one readable line.
- *
- * The approval request itself carries no arguments, so whatever the human
- * needs to judge has to arrive inside the text we hand it.
- *
- * @param value - parsed call arguments.
- * @returns up to three `key=value` pairs, or an empty string.
- */
-function summarizeArguments(value: unknown): string {
-  if (typeof value !== 'object' || value === null) return ''
-  const parts: string[] = []
-  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
-    if (parts.length >= 3) break
-    if (typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') continue
-    const text = String(raw)
-    parts.push(`${key}=${text.length > 40 ? `${text.slice(0, 40)}…` : text}`)
-  }
-  return parts.join(' · ')
-}
-
-/**
  * Install the gate on a context that provides `tools` and `agents`.
  *
  * A composition without either one keeps every other seat: the gate simply
@@ -227,7 +211,7 @@ function summarizeArguments(value: unknown): string {
 export function installMcpToolGate(ctx: Context, profileDir: string): void {
   try {
     void reloadGatePolicy(profileDir)
-    installGate(ctx)
+    installGate(ctx, profileDir)
     watchPolicyFile(ctx, profileDir)
   } catch (error: unknown) {
     // A gate that cannot install must not take this plugin, and the Host's
@@ -274,7 +258,7 @@ function watchPolicyFile(ctx: Context, profileDir: string): void {
 }
 
 /** Register the three seams; kept separate so one failure cannot escape `apply`. */
-function installGate(ctx: Context): void {
+function installGate(ctx: Context, profileDir: string): void {
   ctx.inject(['tools', 'agents'], (scope) => {
     const tools = lookup<ToolsLike>(scope, 'tools')
     const agents = lookup<AgentsLike>(scope, 'agents')
@@ -391,7 +375,13 @@ function installGate(ctx: Context): void {
     // change), and asynchronously after the first agent exists.
     onEvent(scope, 'tools/change', syncAll)
 
-    // 2. Approval: an `ask` tool stops before dispatch.
+    // 2. Approval: an `ask` tool waits for this plugin's own card.
+    //
+    // This deliberately does not return `{ kind: 'ask' }`: the product's
+    // approval service rejects every ask under the Full access preset
+    // (`approval: 'never'`) before an answerer is consulted. Doing the
+    // round-trip here keeps a tool whose own permission is 「问我」 interactive
+    // in every preset, and lets the card offer a persistent 总是放行 answer.
     onEvent(
       scope,
       'tools/pre-execute',
@@ -401,16 +391,35 @@ function installGate(ctx: Context): void {
       ): Promise<unknown> => {
         const decision = decisionFor(exec.name)
         if (decision === undefined || decision.permission !== 'ask') return next()
-        const summary = summarizeArguments(exec.arguments)
-        const subject = summary === '' ? decision.tool : `${decision.tool} · ${summary}`
-        return {
-          kind: 'ask',
-          reason: `mcp ${decision.server}: ${decision.tool}`,
-          displayReason: {
-            en: `Run ${subject} on ${decision.server}?`,
-            zh: `允许在 ${decision.server} 上执行 ${subject}？`,
-          },
+        if (exec.signal?.aborted === true) return { kind: 'cancel' }
+
+        const outcome = await requestToolApproval({
+          sessionId: exec.agent?.id === undefined ? undefined : String(exec.agent.id),
+          server: decision.server,
+          tool: decision.tool,
+          toolName: exec.name,
+          arguments: exec.arguments,
+          signal: exec.signal,
+        })
+        if (outcome === 'deny') {
+          return {
+            kind: 'deny',
+            reason: `已拒绝在 ${decision.server} 上执行 ${decision.tool}`,
+          }
         }
+        if (outcome === 'always') {
+          try {
+            await updateServerPolicy(profileDir, decision.server, (current) => ({
+              fallback: current.fallback,
+              tools: { ...current.tools, [decision.tool]: 'allow' },
+            }))
+            await reloadGatePolicy(profileDir)
+          } catch {
+            // The current call stays allowed even if persistence failed; a
+            // write error must not turn an explicit allow into a denial.
+          }
+        }
+        return next()
       },
     )
 

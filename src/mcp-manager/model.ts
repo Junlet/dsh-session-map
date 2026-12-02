@@ -44,7 +44,7 @@ export const MCP_DEFAULT_TIMEOUT_MS = 60_000
 export const MCP_SECRET_MASK = '••••••••'
 
 /** Client version reported to MCP servers by the probe and diagnose calls. */
-export const MCP_CLIENT_VERSION = '0.10.2'
+export const MCP_CLIENT_VERSION = '0.11.0'
 
 /**
  * A form / import payload this plugin can explain to a human.
@@ -276,6 +276,34 @@ export interface McpManagerState {
 export interface McpGateHealth {
   readonly active: boolean
   readonly reason?: string
+}
+
+/** One answer the interactive MCP approval card can return. */
+export type McpApprovalDecision = 'allow' | 'deny' | 'always'
+
+/** One argument row shown on the approval card. */
+export interface McpApprovalField {
+  readonly key: string
+  readonly value: string
+}
+
+/** One pending tool approval, as the browser renders it. */
+export interface McpPendingApproval {
+  readonly id: string
+  /** Session the call belongs to. */
+  readonly sessionId: string
+  /** MCP server name. */
+  readonly server: string
+  /** Raw tool name on the server. */
+  readonly tool: string
+  /** Model-facing tool name (`mcp__server__tool`). */
+  readonly toolName: string
+  /** Up to six compact argument rows. */
+  readonly fields: readonly McpApprovalField[]
+  /** Pretty-printed arguments, truncated for the wire. */
+  readonly raw: string
+  /** ISO timestamp the request was created at. */
+  readonly createdAt: string
 }
 
 /** Create / update payload from the form. */
