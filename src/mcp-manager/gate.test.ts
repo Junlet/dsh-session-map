@@ -14,7 +14,7 @@ import { writePolicy } from './policy'
  * A gate that reacts by restricting again re-enters itself forever, which is
  * what froze the Host.
  */
-function harness(toolNames: readonly string[]) {
+function harness(toolNames: readonly string[], api: 'getAll' | 'definitions' = 'getAll') {
   const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   const calls: string[][] = []
 
@@ -29,7 +29,9 @@ function harness(toolNames: readonly string[]) {
   }
 
   const service = {
-    definitions: () => toolNames.map(name => ({ name })),
+    ...(api === 'getAll'
+      ? { getAll: () => toolNames.map(name => ({ name })) }
+      : { definitions: () => toolNames.map(name => ({ name })) }),
     restrict: (filter: { readonly deny?: readonly string[] }) => {
       calls.push([...(filter.deny ?? [])])
       // The real registry notifies from inside the restriction swap.
@@ -69,6 +71,23 @@ describe('installMcpToolGate', () => {
       // change from replacing the previous entry. A fourth means re-entry.
       expect(calls.length).toBeGreaterThan(0)
       expect(calls.length).toBeLessThanOrEqual(3)
+      expect(calls[0]).toEqual(['mcp__srv__b'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('still reads the legacy definitions() registry API', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-gate-'))
+    try {
+      await writePolicy(dir, {
+        version: 1,
+        servers: { srv: { fallback: 'deny', tools: { a: 'allow' } } },
+      })
+      await reloadGatePolicy(dir)
+
+      const { calls, scope } = harness(['mcp__srv__a', 'mcp__srv__b'], 'definitions')
+      installMcpToolGate(scope as unknown as Context, dir)
       expect(calls[0]).toEqual(['mcp__srv__b'])
     } finally {
       await rm(dir, { recursive: true, force: true })

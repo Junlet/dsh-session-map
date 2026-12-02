@@ -140,11 +140,19 @@ interface ToolDefinitionFace {
 
 /** Structural face of the product's tools registry (optional). */
 interface ToolsService {
+  /**
+   * Current product API (dsh-tools 0.2.3+): every entry the unscoped root
+   * lists. This is the only public read that still names MCP tools.
+   */
+  getAll?(scope?: undefined): readonly ToolDefinitionFace[]
+  /** Older product API that returned every definition without a scope. */
+  definitions?(scope?: undefined): readonly ToolDefinitionFace[]
+  /** Older product API returning the model-facing schemas. */
+  schemas?(scope?: undefined): readonly ToolDefinitionFace[]
   view?(scope: undefined): {
     readonly knownNames?: Iterable<string>
     readonly visible?: ReadonlyMap<string, ToolDefinitionFace>
   } | undefined
-  schemas?(scope?: undefined): readonly ToolDefinitionFace[]
 }
 
 /**
@@ -1022,19 +1030,19 @@ function listTools(
   if (tools === undefined) return []
   try {
     const out: McpToolSummary[] = []
-    // Public API first: schemas() returns name + description + parameters.
-    if (typeof tools.schemas === 'function') {
-      for (const schema of tools.schemas(undefined) ?? []) {
-        const name = typeof schema?.name === 'string' ? schema.name : ''
-        if (!name.startsWith(prefix)) continue
-        out.push({
-          name: name.slice(prefix.length),
-          description: typeof schema.description === 'string' ? schema.description : '',
-          ...(schema.parameters !== undefined ? { parameters: schema.parameters } : {}),
-        })
-      }
-      if (out.length > 0) return out.sort((a, b) => a.name.localeCompare(b.name, 'en'))
+    // Current API first: getAll() is the only public read that still lists
+    // MCP entries after dsh-tools moved to scoped registries. The legacy
+    // definitions()/schemas() readers stay for older products.
+    for (const definition of toolDefinitions(tools)) {
+      const name = typeof definition?.name === 'string' ? definition.name : ''
+      if (!name.startsWith(prefix)) continue
+      out.push({
+        name: name.slice(prefix.length),
+        description: typeof definition.description === 'string' ? definition.description : '',
+        ...(definition.parameters !== undefined ? { parameters: definition.parameters } : {}),
+      })
     }
+    if (out.length > 0) return out.sort((a, b) => a.name.localeCompare(b.name, 'en'))
     // Runtime still exposes view() (TS-private); use it for count + optional desc.
     const view = tools.view?.(undefined)
     const visible = view?.visible
@@ -1059,6 +1067,32 @@ function listTools(
   } catch {
     return []
   }
+}
+
+/**
+ * Read every tool definition through whichever API this product exposes.
+ *
+ * dsh-tools 0.2.3 replaced `definitions()` / `schemas()` with `getAll()` for
+ * scoped registries. A reader that no longer exists must not hide the tool
+ * list, so each candidate is tried in turn.
+ *
+ * @param tools - the tools service from the plugin context.
+ */
+function toolDefinitions(tools: ToolsService): readonly ToolDefinitionFace[] {
+  const readers: ReadonlyArray<() => readonly ToolDefinitionFace[] | undefined> = [
+    () => (typeof tools.getAll === 'function' ? tools.getAll(undefined) : undefined),
+    () => (typeof tools.definitions === 'function' ? tools.definitions() : undefined),
+    () => (typeof tools.schemas === 'function' ? tools.schemas(undefined) : undefined),
+  ]
+  for (const read of readers) {
+    try {
+      const value = read()
+      if (value !== undefined && value.length > 0) return value
+    } catch {
+      // This product version has no such read, or has no root selected yet.
+    }
+  }
+  return []
 }
 
 /**

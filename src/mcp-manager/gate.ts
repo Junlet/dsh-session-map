@@ -28,7 +28,10 @@ import type { ToolPermission } from './model'
 
 /** Structural face of the tool registry this gate needs. */
 interface ToolsLike {
-  definitions(scope?: unknown): readonly { readonly name: string }[]
+  /** dsh-tools 0.2.3+: entries the unscoped root lists. */
+  getAll?(scope?: unknown): readonly { readonly name: string }[]
+  /** Older products: every registered definition. */
+  definitions?(scope?: unknown): readonly { readonly name: string }[]
   restrict(filter: {
     readonly allow?: readonly string[]
     readonly deny?: readonly string[]
@@ -81,6 +84,31 @@ function scopedTools(agent: AgentLike): ToolsLike | undefined {
   } catch {
     return undefined
   }
+}
+
+/**
+ * List every tool name through whichever registry API this product exposes.
+ *
+ * `definitions()` disappeared in dsh-tools 0.2.3, where the public read is
+ * `getAll(scope)`. Reading a missing method used to throw inside the caller's
+ * try/catch, which silently left every denied tool visible.
+ *
+ * @param tools - the registry from the gate's scope.
+ */
+function toolDefinitions(tools: ToolsLike): readonly { readonly name: string }[] {
+  const readers: ReadonlyArray<() => readonly { readonly name: string }[] | undefined> = [
+    () => (typeof tools.getAll === 'function' ? tools.getAll() : undefined),
+    () => (typeof tools.definitions === 'function' ? tools.definitions() : undefined),
+  ]
+  for (const read of readers) {
+    try {
+      const value = read()
+      if (value !== undefined && value.length > 0) return value
+    } catch {
+      // No root selected yet, or this product version has no such read.
+    }
+  }
+  return []
 }
 
 /** Register one event listener on a context without widening its event map. */
@@ -237,7 +265,7 @@ function installGate(ctx: Context): void {
     /** Hidden tool names for the current policy, from the unrestricted global view. */
     const hiddenNames = (): string[] => {
       const hidden: string[] = []
-      for (const definition of tools.definitions()) {
+      for (const definition of toolDefinitions(tools)) {
         const decision = decisionFor(definition.name)
         if (decision !== undefined && decision.permission === 'deny') hidden.push(definition.name)
       }
@@ -268,9 +296,13 @@ function installGate(ctx: Context): void {
       }
       const key = deny.join('\n')
       if (previous !== undefined && previous.key === key) return
-      // Nothing to hide and nothing applied yet: leave the agent alone rather
-      // than spend a restriction on every agent in a profile with no policy.
-      if (previous === undefined && deny.length === 0) return
+      // Nothing to hide: lift an earlier restriction instead of asking the
+      // registry for an empty one (which `restrict()` rejects as a filter).
+      if (deny.length === 0) {
+        previous?.dispose()
+        applied.delete(agent)
+        return
+      }
 
       applying = true
       try {

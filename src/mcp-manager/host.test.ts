@@ -614,6 +614,36 @@ describe('routes', () => {
       unnamed: 2,
     })
   })
+
+  it('reads the current getAll() registry API', async () => {
+    await stubProfile()
+    await writePatchRows([
+      {
+        id: 'mcp-session-map-motty',
+        name: MCP_CLIENT_PACKAGE,
+        config: {
+          serverName: 'motty',
+          transport: 'streamable-http',
+          url: 'http://127.0.0.1:52701/mcp',
+        },
+      },
+    ])
+    // dsh-tools 0.2.3 replaced definitions()/schemas() with getAll().
+    const tools = {
+      getAll() {
+        return [
+          { name: 'mcp__motty__list_sessions', description: 'List Motty sessions' },
+          { name: 'mcp__motty__terminal_exec', description: 'Run one command' },
+          { name: 'bash', description: 'unrelated' },
+        ]
+      },
+    }
+    const ctx = createFakeContext({ tools }) as unknown as Context
+    const state = await buildManagerState(ctx)
+    expect(state.servers[0]?.tools).toBe(2)
+    expect(state.servers[0]?.toolList?.map((tool) => tool.name))
+      .toEqual(['list_sessions', 'terminal_exec'])
+  })
 })
 
 describe('profile resolution', () => {
