@@ -8,6 +8,7 @@ import {
   permissionOf,
   policyPath,
   readPolicy,
+  removeServerPolicy,
   summarize,
   updateServerPolicy,
   writePolicy,
@@ -117,6 +118,47 @@ describe('policy storage', () => {
       }))
       // Open by default: touching one tool must not silently deny the rest.
       expect(next.servers.fresh).toEqual({ fallback: 'allow', tools: { one: 'ask' } })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('removes one server without touching the others', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-policy-'))
+    try {
+      await writePolicy(dir, {
+        version: 1,
+        servers: {
+          first: { fallback: 'deny', tools: { read: 'allow' } },
+          second: { fallback: 'allow', tools: {} },
+        },
+      })
+      const next = await removeServerPolicy(dir, 'first')
+      expect(next.servers.first).toBeUndefined()
+      expect(next.servers.second).toEqual({ fallback: 'allow', tools: {} })
+      expect((await readPolicy(dir)).servers.second).toBeDefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not lose one answer when two edits race', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-policy-'))
+    try {
+      await Promise.all([
+        updateServerPolicy(dir, 'race', current => ({
+          fallback: current.fallback,
+          tools: { ...current.tools, read: 'allow' },
+        })),
+        updateServerPolicy(dir, 'race', current => ({
+          fallback: current.fallback,
+          tools: { ...current.tools, write: 'ask' },
+        })),
+      ])
+      expect((await readPolicy(dir)).servers.race?.tools).toEqual({
+        read: 'allow',
+        write: 'ask',
+      })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

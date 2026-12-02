@@ -22,7 +22,8 @@
  * @module dsh-session-map/mcp-manager/gate
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { readPolicy, permissionOf, type PolicyFile } from './policy'
+import { watch } from 'node:fs'
+import { POLICY_FILE_NAME, readPolicy, permissionOf, type PolicyFile } from './policy'
 import type { ToolPermission } from './model'
 
 /** Structural face of the tool registry this gate needs. */
@@ -180,9 +181,46 @@ export function installMcpToolGate(ctx: Context, profileDir: string): void {
   try {
     void reloadGatePolicy(profileDir)
     installGate(ctx)
+    watchPolicyFile(ctx, profileDir)
   } catch {
     // A gate that cannot install must not take this plugin, and the Host's
     // other seats, down with it. MCP tools then simply behave as they did.
+  }
+}
+
+/**
+ * Reload the policy when the file is edited outside this plugin.
+ *
+ * The routes reload after their own writes, but a human editing
+ * `mcp-tool-policy.json` (or a second window doing it) used to need a full
+ * restart before the gate noticed. Watching the profile directory rather than
+ * the file keeps the watcher alive across the atomic rename the writer uses.
+ *
+ * @param ctx - plugin context, for lifetime ownership.
+ * @param profileDir - profile directory holding the policy file.
+ */
+function watchPolicyFile(ctx: Context, profileDir: string): void {
+  try {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const watcher = watch(profileDir, { persistent: false }, (_event, filename) => {
+      if (filename !== null && String(filename) !== POLICY_FILE_NAME) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        void reloadGatePolicy(profileDir)
+      }, 150)
+      timer.unref?.()
+    })
+    watcher.on('error', () => {
+      watcher.close()
+    })
+    ctx.effect(() => () => {
+      if (timer !== undefined) clearTimeout(timer)
+      watcher.close()
+    })
+  } catch {
+    // No watcher (missing directory, unsupported platform): the routes still
+    // reload after their own writes, which covers every edit made in the UI.
   }
 }
 

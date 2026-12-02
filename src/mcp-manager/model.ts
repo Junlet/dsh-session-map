@@ -34,6 +34,33 @@ export const MCP_SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/
 /** Default tools/call timeout, matching the product. */
 export const MCP_DEFAULT_TIMEOUT_MS = 60_000
 
+/**
+ * Display stand-in for a secret-looking env / header value.
+ *
+ * The browser never receives the real secret. When a form saves a value equal
+ * to this mask, the Host reads it as "leave the stored value alone" instead of
+ * writing eight bullets over the token.
+ */
+export const MCP_SECRET_MASK = '••••••••'
+
+/** Client version reported to MCP servers by the probe and diagnose calls. */
+export const MCP_CLIENT_VERSION = '0.10.0'
+
+/**
+ * A form / import payload this plugin can explain to a human.
+ *
+ * The route layer maps this straight onto HTTP 400, so it never has to guess
+ * from the Chinese message whether the caller or the server is at fault.
+ */
+export class McpInputError extends Error {
+  readonly code = 'bad-request' as const
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'McpInputError'
+  }
+}
+
 /** Largest JSON body any MCP manager route accepts. */
 export const MCP_MAX_BODY_BYTES = 1024 * 1024
 
@@ -159,6 +186,15 @@ export interface McpServerView {
   readonly live: boolean
   /** Whether the UI should offer the OAuth login button. */
   readonly oauth: boolean
+  /** Whether the stored token has a refresh token the UI may use. */
+  readonly oauthRefreshable: boolean
+  /**
+   * How many env / header values are `!!js` expressions.
+   *
+   * Those never reach the browser (they evaluate inside the loader), so the
+   * form can only say they exist and leave them untouched.
+   */
+  readonly expressionCount: number
   /** stdio command. */
   readonly command: string
   /** stdio args. */
@@ -334,6 +370,12 @@ export type McpFailureCode =
   | 'diagnose-error'
   | 'internal'
 
+/** A non-fatal fault reported next to a successful write. */
+export interface McpWarning {
+  readonly code: McpFailureCode
+  readonly message: string
+}
+
 /** Success / failure envelope. */
 export type McpEnvelope<
   T extends Record<string, unknown> = Record<string, never>,
@@ -345,7 +387,10 @@ export type McpEnvelope<
     }
 
 export type McpStateEnvelope = McpEnvelope<{ readonly state: McpManagerState }>
-export type McpServerEnvelope = McpEnvelope<{ readonly server: McpServerView }>
+export type McpServerEnvelope = McpEnvelope<{
+  readonly server: McpServerView
+  readonly warning?: McpWarning
+}>
 export type McpDiagnoseEnvelope = McpEnvelope<{ readonly result: McpDiagnoseResult }>
 export type McpExportEnvelope = McpEnvelope<{ readonly result: McpExportResult }>
 export type McpOAuthStartEnvelope = McpEnvelope<{ readonly result: McpOAuthStartResult }>
@@ -355,7 +400,7 @@ export type McpAdoptEnvelope = McpEnvelope<{
   /** Present on the wire; the browser tab re-reads state on its own. */
   readonly state?: McpManagerState
 }>
-export type McpOkEnvelope = McpEnvelope
+export type McpOkEnvelope = McpEnvelope<{ readonly warning?: McpWarning }>
 
 /** Raw patch row shape (before UI mapping). */
 export interface McpPatchRow {
@@ -419,10 +464,10 @@ export function stringMap(value: unknown): Record<string, string> {
  * @returns a clean input, or throws Error with a Chinese message.
  */
 export function normalizeServerInput(input: unknown): McpServerInput {
-  if (!isObject(input)) throw new Error('请求体无效')
+  if (!isObject(input)) throw new McpInputError('请求体无效')
   const name = nonEmptyString(input.name)
   if (name === undefined || !MCP_SERVER_NAME_RE.test(name)) {
-    throw new Error('名称只能是 1–32 位字母、数字、下划线或连字符')
+    throw new McpInputError('名称只能是 1–32 位字母、数字、下划线或连字符')
   }
   const transport: McpTransport = input.transport === 'http' ? 'http' : 'stdio'
   const enabled = input.enabled !== false
@@ -436,7 +481,7 @@ export function normalizeServerInput(input: unknown): McpServerInput {
   if (transport === 'http') {
     const url = nonEmptyString(input.url)
     if (url === undefined || !/^https?:\/\//i.test(url)) {
-      throw new Error('请填写以 http(s):// 开头的地址')
+      throw new McpInputError('请填写以 http(s):// 开头的地址')
     }
     return {
       ...(id !== undefined ? { id } : {}),
@@ -451,7 +496,7 @@ export function normalizeServerInput(input: unknown): McpServerInput {
   }
 
   const command = nonEmptyString(input.command)
-  if (command === undefined) throw new Error('请填写启动命令')
+  if (command === undefined) throw new McpInputError('请填写启动命令')
   const args = Array.isArray(input.args)
     ? input.args.map((item) => String(item)).filter((item) => item.length > 0)
     : []
@@ -470,6 +515,49 @@ export function normalizeServerInput(input: unknown): McpServerInput {
 }
 
 /**
+ * Merge submitted KEY=VALUE entries over the previously stored map.
+ *
+ * The form only ever sees masked secrets and never sees `!!js` expressions, so
+ * a save must not treat their absence as deletion:
+ *
+ * - the masked value means "unchanged" and keeps whatever is stored;
+ * - an omitted key keeps its previous value, including an expression object;
+ * - an explicitly empty value (`KEY=`) deletes the key.
+ *
+ * @param previous - stored map, which may hold non-string expression values.
+ * @param submitted - string map parsed from the form.
+ * @returns the next map, or undefined when nothing is left.
+ */
+function mergeMapEntries(
+  previous: unknown,
+  submitted: Readonly<Record<string, string>>,
+): Record<string, unknown> | undefined {
+  const next: Record<string, unknown> = isObject(previous) ? { ...previous } : {}
+  for (const [key, value] of Object.entries(submitted)) {
+    if (value === MCP_SECRET_MASK) continue
+    if (value === '') {
+      delete next[key]
+      continue
+    }
+    next[key] = value
+  }
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
+/**
+ * Count the values in one env / header map the browser can never render.
+ * @param map - stored map from a patch row.
+ */
+function countExpressions(map: unknown): number {
+  if (!isObject(map)) return 0
+  let count = 0
+  for (const value of Object.values(map)) {
+    if (typeof value !== 'string') count += 1
+  }
+  return count
+}
+
+/**
  * Build a patch row from a normalized form input.
  * @param input - validated form.
  * @param previous - existing row when updating.
@@ -485,8 +573,8 @@ export function buildPatchRow(
   if (input.transport === 'http') {
     config.transport = 'streamable-http'
     config.url = input.url
-    const headers = input.headers ?? {}
-    if (Object.keys(headers).length > 0) config.headers = headers
+    const headers = mergeMapEntries(previousConfig?.headers, input.headers ?? {})
+    if (headers !== undefined) config.headers = headers
     else delete config.headers
     for (const key of ['command', 'args', 'env', 'cwd'] as const) delete config[key]
   } else {
@@ -495,8 +583,8 @@ export function buildPatchRow(
     const args = input.args ?? []
     if (args.length > 0) config.args = args
     else delete config.args
-    const env = input.env ?? {}
-    if (Object.keys(env).length > 0) config.env = env
+    const env = mergeMapEntries(previousConfig?.env, input.env ?? {})
+    if (env !== undefined) config.env = env
     else delete config.env
     const cwd = input.cwd?.trim() ?? ''
     if (cwd !== '') config.cwd = cwd
@@ -543,6 +631,7 @@ export function viewFromPatchRow(row: McpPatchRow): McpServerView {
   const config = row.config
   const http = config.transport === 'streamable-http'
   const reconnectEnabled = !(isObject(config.reconnect) && config.reconnect.enabled === false)
+  const expressionCount = http ? countExpressions(config.headers) : countExpressions(config.env)
   return {
     id: row.id,
     name: String(config.serverName ?? ''),
@@ -553,6 +642,8 @@ export function viewFromPatchRow(row: McpPatchRow): McpServerView {
     tools: 0,
     live: false,
     oauth: false,
+    oauthRefreshable: false,
+    expressionCount,
     command: http ? '' : String(config.command ?? ''),
     args: http ? [] : Array.isArray(config.args) ? config.args.map((item) => String(item)) : [],
     env: http ? {} : stringMap(config.env),
@@ -576,7 +667,7 @@ export function maskSecretMap(
   const out: Record<string, string> = {}
   for (const [key, value] of Object.entries(map)) {
     out[key] = /authorization|token|key|secret|password|cookie/i.test(key)
-      ? '••••••••'
+      ? MCP_SECRET_MASK
       : value
   }
   return out
@@ -648,8 +739,9 @@ export function adoptFromEnvelope(body: McpAdoptEnvelope): McpAdoptResult {
  * Unwrap a bare ok envelope.
  * @param body - Host JSON.
  */
-export function checkOkEnvelope(body: McpOkEnvelope): void {
+export function checkOkEnvelope(body: McpOkEnvelope): McpWarning | undefined {
   if (!body.ok) throw new Error(body.error.message)
+  return body.warning
 }
 
 /**
@@ -658,12 +750,12 @@ export function checkOkEnvelope(body: McpOkEnvelope): void {
  */
 export function parseImportText(text: string): McpServerInput[] {
   const trimmed = text.trim()
-  if (trimmed === '') throw new Error('导入内容为空')
+  if (trimmed === '') throw new McpInputError('导入内容为空')
   let parsed: unknown
   try {
     parsed = JSON.parse(trimmed) as unknown
   } catch {
-    throw new Error('导入内容不是合法 JSON')
+    throw new McpInputError('导入内容不是合法 JSON')
   }
 
   if (isObject(parsed) && isObject(parsed.mcpServers)) {
@@ -673,17 +765,37 @@ export function parseImportText(text: string): McpServerInput[] {
   }
   if (Array.isArray(parsed)) {
     return parsed.map((item, index) => {
-      if (!isObject(item)) throw new Error(`第 ${index + 1} 项不是对象`)
+      if (!isObject(item)) throw new McpInputError(`第 ${index + 1} 项不是对象`)
       const name = nonEmptyString(item.name) ?? nonEmptyString(item.serverName)
-      if (name === undefined) throw new Error(`第 ${index + 1} 项缺少 name`)
+      if (name === undefined) throw new McpInputError(`第 ${index + 1} 项缺少 name`)
       return importEntryToInput(name, item)
     })
   }
   if (isObject(parsed)) {
+    if (looksLikeSingleServer(parsed)) {
+      throw new McpInputError(
+        '这看起来是单个服务器配置；请放进 {"mcpServers": {名称: 配置}}、数组，或补上 name 字段',
+      )
+    }
     // Bare map of name → config.
     return Object.entries(parsed).map(([name, value]) => importEntryToInput(name, value))
   }
-  throw new Error('无法识别的导入格式')
+  throw new McpInputError('无法识别的导入格式')
+}
+
+/**
+ * Whether an object is one server config rather than a name → config map.
+ * @param value - parsed JSON object.
+ */
+function looksLikeSingleServer(value: Record<string, unknown>): boolean {
+  if (isObject(value.mcpServers)) return false
+  return typeof value.command === 'string'
+    || typeof value.url === 'string'
+    || value.type === 'stdio'
+    || value.type === 'http'
+    || value.transport === 'stdio'
+    || value.transport === 'http'
+    || value.transport === 'streamable-http'
 }
 
 /**
@@ -692,7 +804,7 @@ export function parseImportText(text: string): McpServerInput[] {
  * @param value - entry body.
  */
 function importEntryToInput(name: string, value: unknown): McpServerInput {
-  if (!isObject(value)) throw new Error(`服务器 ${name} 的配置无效`)
+  if (!isObject(value)) throw new McpInputError(`服务器 ${name} 的配置无效`)
   const command = nonEmptyString(value.command)
   const url = nonEmptyString(value.url)
   if (url !== undefined || value.type === 'http' || value.transport === 'http' || value.transport === 'streamable-http') {

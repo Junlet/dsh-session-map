@@ -53,8 +53,11 @@ function multiFrame(batches: readonly string[]): Buffer {
 describe('scanZstdFrames', () => {
   it('finds every frame of a concatenated stream', () => {
     const bytes = multiFrame(BATCHES)
-    // The one-shot decoder stops after the first frame — the bug this avoids.
-    expect(zstdDecompressSync(bytes).toString()).toBe(BATCHES[0])
+    // Node's one-shot decoder stops after the first frame on older releases and
+    // decodes every concatenated frame on newer ones. The scanner must not
+    // depend on either behaviour, so accept both here.
+    const oneShot = zstdDecompressSync(bytes).toString()
+    expect(oneShot === BATCHES[0] || oneShot === BATCHES.join('')).toBe(true)
     const { frames, torn } = scanZstdFrames(bytes)
     expect(torn).toBe(false)
     expect(frames.map(frame => zstdDecompressSync(bytes.subarray(frame.start, frame.end)).toString())).toEqual(BATCHES)

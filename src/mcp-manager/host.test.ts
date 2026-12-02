@@ -26,9 +26,11 @@ import {
   installMcpManagerHost,
   loadPatchRows,
   profileDirFromOwnPath,
+  resolveOAuthFile,
   resolvePatchFile,
   resolveProfileDir,
   scanUnmanagedRows,
+  withFileLock,
   writePatchRows,
 } from './host'
 import {
@@ -36,9 +38,11 @@ import {
   MCP_BLOCK_END,
   MCP_CLIENT_PACKAGE,
   MCP_MANAGER_ROUTE,
+  MCP_SECRET_MASK,
   type McpManagerState,
   type McpPatchRow,
 } from './model'
+import { policyPath, readPolicy, writePolicy } from './policy'
 
 /** Directories created by one test, removed afterwards. */
 const created: string[] = []
@@ -140,6 +144,30 @@ describe('patch I/O', () => {
   })
 })
 
+describe('patch transactions', () => {
+  it('runs one locked body at a time, in call order', async () => {
+    const dir = await makeTempDir()
+    const key = join(dir, 'lock-target')
+    const order: string[] = []
+    const wait = (ms: number): Promise<void> =>
+      new Promise((done) => { setTimeout(done, ms) })
+
+    await Promise.all([
+      withFileLock(key, async () => {
+        order.push('first:start')
+        await wait(20)
+        order.push('first:end')
+      }),
+      withFileLock(key, async () => {
+        order.push('second:start')
+        order.push('second:end')
+      }),
+    ])
+
+    expect(order).toEqual(['first:start', 'first:end', 'second:start', 'second:end'])
+  })
+})
+
 describe('routes', () => {
   it('answers an empty state', async () => {
     await stubProfile()
@@ -180,6 +208,202 @@ describe('routes', () => {
     // Disk still holds the real secret.
     const rows = await loadPatchRows()
     expect(rows[0]?.config.env?.GITHUB_TOKEN).toBe('secret-token')
+  })
+
+  it('keeps a masked secret when the edit form is saved back', async () => {
+    await stubProfile()
+    const server = installRoutes()
+    await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/server`,
+      body: stdioBody('github'),
+    })
+
+    const saved = await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/server`,
+      body: {
+        id: 'mcp-session-map-github',
+        name: 'github',
+        transport: 'stdio',
+        enabled: true,
+        command: 'npx',
+        args: ['-y', '@modelcontextprotocol/server-github'],
+        env: { GITHUB_TOKEN: MCP_SECRET_MASK },
+        cwd: '/tmp/work',
+      },
+    })
+    expect(saved.status).toBe(200)
+
+    const rows = await loadPatchRows()
+    expect(rows[0]?.config.env?.GITHUB_TOKEN).toBe('secret-token')
+    expect(rows[0]?.config.cwd).toBe('/tmp/work')
+  })
+
+  it('keeps a !!js header when the edit form is saved back', async () => {
+    await stubProfile()
+    await writePatchRows([
+      {
+        id: 'mcp-session-map-docs',
+        name: MCP_CLIENT_PACKAGE,
+        config: {
+          serverName: 'docs',
+          transport: 'streamable-http',
+          url: 'https://mcp.example.com/docs',
+          headers: {
+            Authorization: { __js: 'process.env.DOCS_TOKEN' },
+            'X-Api-Key': 'real-key',
+          } as unknown as Record<string, string>,
+        },
+      },
+    ])
+    const server = installRoutes()
+
+    const saved = await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/server`,
+      body: {
+        id: 'mcp-session-map-docs',
+        name: 'docs',
+        transport: 'http',
+        enabled: true,
+        url: 'https://mcp.example.com/docs',
+        headers: { 'X-Api-Key': MCP_SECRET_MASK, 'X-Trace': '1' },
+      },
+    })
+    expect(saved.status).toBe(200)
+
+    const rows = await loadPatchRows()
+    expect(rows[0]?.config.headers?.Authorization).toEqual({ __js: 'process.env.DOCS_TOKEN' })
+    expect(rows[0]?.config.headers?.['X-Api-Key']).toBe('real-key')
+    expect(rows[0]?.config.headers?.['X-Trace']).toBe('1')
+  })
+
+  it('drops policy and OAuth records when a server is removed', async () => {
+    const { dir } = await stubProfile()
+    const server = installRoutes()
+    await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/server`,
+      body: stdioBody('fs'),
+    })
+
+    const profileDir = join(dir, 'profile')
+    await writePolicy(profileDir, {
+      version: 1,
+      servers: { fs: { fallback: 'deny', tools: { read: 'allow' } } },
+    })
+    const oauthFile = resolveOAuthFile()
+    await mkdir(join(dir, 'home', 'storages', 'session-map'), { recursive: true })
+    await writeFile(oauthFile, JSON.stringify({
+      version: 1,
+      servers: {
+        fs: {
+          clientId: 'c',
+          serverUrl: 'https://example.com/mcp',
+          tokenEndpoint: 'https://example.com/token',
+          accessToken: 'a',
+          obtainedAt: 1,
+        },
+      },
+      clients: {
+        'fs|http://127.0.0.1:33418/callback': {
+          clientId: 'c',
+          serverUrl: 'https://example.com/mcp',
+          at: 1,
+        },
+      },
+    }), 'utf8')
+
+    const removed = await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/remove`,
+      body: { name: 'fs' },
+    })
+    expect(removed.status).toBe(200)
+    expect((await readPolicy(profileDir)).servers.fs).toBeUndefined()
+    expect(policyPath(profileDir)).toContain('mcp-tool-policy.json')
+    const store = JSON.parse(await readFile(oauthFile, 'utf8')) as {
+      servers: Record<string, unknown>
+      clients: Record<string, unknown>
+    }
+    expect(store.servers.fs).toBeUndefined()
+    expect(Object.keys(store.clients).some((key) => key.startsWith('fs|'))).toBe(false)
+  })
+
+  it('reports a loader failure next to a successful patch write', async () => {
+    await stubProfile()
+    const server = installRoutes({
+      loader: {
+        entries: () => [],
+        resolve: () => undefined,
+        create: () => { throw new Error('spawn ENOENT') },
+        update: () => { throw new Error('spawn ENOENT') },
+        remove: () => undefined,
+      },
+    })
+
+    const created = await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/server`,
+      body: stdioBody('broken'),
+    })
+    expect(created.status).toBe(200)
+    const body = created.json as { ok: boolean; warning?: { code: string; message: string } }
+    expect(body.ok).toBe(true)
+    expect(body.warning?.code).toBe('loader-error')
+    expect(body.warning?.message).toContain('ENOENT')
+    expect((await loadPatchRows())[0]?.config.serverName).toBe('broken')
+  })
+
+  it('refuses to silently overwrite an existing server when creating', async () => {
+    await stubProfile()
+    const server = installRoutes()
+    await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/server`,
+      body: stdioBody('github'),
+    })
+
+    const duplicate = await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/server`,
+      body: { ...stdioBody('github'), command: 'other-command' },
+    })
+    expect(duplicate.status).toBe(409)
+    expect((duplicate.json as { error: { code: string } }).error.code).toBe('conflict')
+    const rows = await loadPatchRows()
+    expect(rows[0]?.config.command).toBe('npx')
+  })
+
+  it('refuses a name that a hand-written row outside the block uses', async () => {
+    const { patchFile } = await stubProfile()
+    await writeFile(patchFile, [
+      '- insert:',
+      '    - id: manual-github',
+      `      name: "${MCP_CLIENT_PACKAGE}"`,
+      '      config:',
+      '        serverName: github',
+      '        transport: stdio',
+      '        command: npx',
+      '',
+    ].join('\n'), 'utf8')
+    const server = installRoutes()
+
+    const created = await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/server`,
+      body: stdioBody('github'),
+    })
+    expect(created.status).toBe(409)
+    expect((created.json as { error: { code: string } }).error.code).toBe('conflict')
+
+    const imported = await invokeRoute(server, {
+      method: 'POST',
+      path: `${MCP_MANAGER_ROUTE}/import`,
+      body: { text: JSON.stringify({ mcpServers: { github: { command: 'npx' } } }) },
+    })
+    expect(imported.status).toBe(409)
   })
 
   it('toggles and removes a server', async () => {
@@ -513,6 +737,8 @@ describe('reconnect', () => {
       // A manual retry bypasses the cache and sees the endpoint again.
       const fresh = await buildManagerState(ctx, process.env, { fresh: true })
       expect(fresh.servers[0]?.state).toBe('idle')
+      // Reachable but exposing nothing is not "starting up".
+      expect(fresh.servers[0]?.message).toBe('已连上，未暴露工具')
     } finally {
       await new Promise<void>((closed) => endpoint.close(() => { closed() }))
     }
