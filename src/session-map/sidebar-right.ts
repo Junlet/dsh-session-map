@@ -29,6 +29,10 @@ export interface SlotRegistrationOptions {
   readonly order?: number
   /** Display text where the owner projects one; a thunk follows the active locale. */
   readonly label?: string | (() => string)
+  /** Chain slot precedence; larger wins. */
+  readonly priority?: number
+  /** Chain slot predicate; return the matched value or null. */
+  readonly select?: (props: { readonly pendingInteraction?: unknown }) => unknown
 }
 
 /** The slot-registry operations this plugin calls. */

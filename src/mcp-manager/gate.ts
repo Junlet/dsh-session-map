@@ -22,12 +22,19 @@
  * @module dsh-session-map/mcp-manager/gate
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { readPolicy, permissionOf, type PolicyFile } from './policy'
-import type { ToolPermission } from './model'
+import { watch } from 'node:fs'
+import { POLICY_FILE_NAME, readPolicy, permissionOf, updateServerPolicy, type PolicyFile } from './policy'
+import { requestToolApproval } from './approval-broker'
+import { argumentKeys, createApprovalAudit, type AuditSessionLike, type McpApprovalAuditOutcome } from './approval-audit'
+import { notifyMcpToolAllowed } from './approval-notice'
+import type { McpGateHealth, ToolPermission } from './model'
 
 /** Structural face of the tool registry this gate needs. */
 interface ToolsLike {
-  definitions(scope?: unknown): readonly { readonly name: string }[]
+  /** dsh-tools 0.2.3+: entries the unscoped root lists. */
+  getAll?(scope?: unknown): readonly { readonly name: string }[]
+  /** Older products: every registered definition. */
+  definitions?(scope?: unknown): readonly { readonly name: string }[]
   restrict(filter: {
     readonly allow?: readonly string[]
     readonly deny?: readonly string[]
@@ -40,7 +47,18 @@ interface ToolsLike {
 /** One pending call as the policy seams see it. */
 interface ToolCallLike {
   readonly name: string
+  readonly callId?: string
   readonly arguments?: unknown
+  /** Session-backed agent identity, used to route the approval card. */
+  readonly agent?: {
+    readonly id?: unknown
+    /** The call's session log, when the agent exposes one. */
+    readonly session?: AuditSessionLike
+    /** Queue model-facing context for a later pre-step. */
+    inject?(message: unknown): void
+  }
+  /** Caller cancellation; an aborted call cancels instead of leaving a card. */
+  readonly signal?: AbortSignal
 }
 
 /** Structural face of the agent registry. */
@@ -82,6 +100,37 @@ function scopedTools(agent: AgentLike): ToolsLike | undefined {
   }
 }
 
+/**
+ * List every tool name through whichever registry API this product exposes.
+ *
+ * `definitions()` disappeared in dsh-tools 0.2.3, where the public read is
+ * `getAll(scope)`. Reading a missing method used to throw inside the caller's
+ * try/catch, which silently left every denied tool visible.
+ *
+ * @param tools - the registry from the gate's scope.
+ */
+function toolDefinitions(
+  tools: ToolsLike,
+): readonly { readonly name: string }[] | undefined {
+  const readers: ReadonlyArray<() => readonly { readonly name: string }[] | undefined> = [
+    () => (typeof tools.getAll === 'function' ? tools.getAll() : undefined),
+    () => (typeof tools.definitions === 'function' ? tools.definitions() : undefined),
+  ]
+  for (const read of readers) {
+    try {
+      const value = read()
+      // An empty array is a real answer ("this registry has no tools"), while
+      // undefined or a throw means the read failed. The caller must not treat
+      // those two cases the same: one hides nothing, the other must hide
+      // nothing *new* but keep the restriction already in force.
+      if (value !== undefined) return value
+    } catch {
+      // No root selected yet, or this product version has no such read.
+    }
+  }
+  return undefined
+}
+
 /** Register one event listener on a context without widening its event map. */
 function onEvent<A extends unknown[]>(
   ctx: Context,
@@ -95,6 +144,19 @@ function onEvent<A extends unknown[]>(
 
 /** The policy every gate in this process reads. */
 let POLICY: PolicyFile = { version: 1, servers: {} }
+
+/** Last known health of the visibility seam, exposed to the manager state. */
+let HEALTH: McpGateHealth = { active: false, reason: '权限门尚未安装' }
+
+/** Read the current gate health for the MCP page. */
+export function mcpGateHealth(): McpGateHealth {
+  return HEALTH
+}
+
+/** Replace the gate health. */
+function setHealth(next: McpGateHealth): void {
+  HEALTH = next
+}
 
 /** Sinks that re-apply the policy after it changes. */
 const GATES = new Set<() => void>()
@@ -146,25 +208,12 @@ function decisionFor(name: string): {
   return undefined
 }
 
-/**
- * Render the arguments the approval card shows as one readable line.
- *
- * The approval request itself carries no arguments, so whatever the human
- * needs to judge has to arrive inside the text we hand it.
- *
- * @param value - parsed call arguments.
- * @returns up to three `key=value` pairs, or an empty string.
- */
-function summarizeArguments(value: unknown): string {
-  if (typeof value !== 'object' || value === null) return ''
-  const parts: string[] = []
-  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
-    if (parts.length >= 3) break
-    if (typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') continue
-    const text = String(raw)
-    parts.push(`${key}=${text.length > 40 ? `${text.slice(0, 40)}…` : text}`)
-  }
-  return parts.join(' · ')
+/** Why the gate refused a call, in the vocabulary the tool pipeline routes. */
+function approvalDenial(
+  reason: string,
+  code: 'APPROVAL_REJECTED' | 'APPROVAL_CANCELLED' | 'APPROVAL_UNAVAILABLE',
+): { readonly kind: 'deny'; readonly reason: string; readonly info: { readonly name: string; readonly code: string } } {
+  return { kind: 'deny', reason, info: { name: 'ApprovalError', code } }
 }
 
 /**
@@ -179,30 +228,96 @@ function summarizeArguments(value: unknown): string {
 export function installMcpToolGate(ctx: Context, profileDir: string): void {
   try {
     void reloadGatePolicy(profileDir)
-    installGate(ctx)
-  } catch {
+    installGate(ctx, profileDir)
+    watchPolicyFile(ctx, profileDir)
+  } catch (error: unknown) {
     // A gate that cannot install must not take this plugin, and the Host's
-    // other seats, down with it. MCP tools then simply behave as they did.
+    // other seats, down with it — but it must not look installed either.
+    const message = error instanceof Error ? error.message : String(error)
+    setHealth({ active: false, reason: `权限门安装失败：${message}` })
+  }
+}
+
+/**
+ * Reload the policy when the file is edited outside this plugin.
+ *
+ * The routes reload after their own writes, but a human editing
+ * `mcp-tool-policy.json` (or a second window doing it) used to need a full
+ * restart before the gate noticed. Watching the profile directory rather than
+ * the file keeps the watcher alive across the atomic rename the writer uses.
+ *
+ * @param ctx - plugin context, for lifetime ownership.
+ * @param profileDir - profile directory holding the policy file.
+ */
+function watchPolicyFile(ctx: Context, profileDir: string): void {
+  try {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const watcher = watch(profileDir, { persistent: false }, (_event, filename) => {
+      if (filename !== null && String(filename) !== POLICY_FILE_NAME) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        void reloadGatePolicy(profileDir)
+      }, 150)
+      timer.unref?.()
+    })
+    watcher.on('error', () => {
+      watcher.close()
+    })
+    ctx.effect(() => () => {
+      if (timer !== undefined) clearTimeout(timer)
+      watcher.close()
+    })
+  } catch {
+    // No watcher (missing directory, unsupported platform): the routes still
+    // reload after their own writes, which covers every edit made in the UI.
   }
 }
 
 /** Register the three seams; kept separate so one failure cannot escape `apply`. */
-function installGate(ctx: Context): void {
+function installGate(ctx: Context, profileDir: string): void {
   ctx.inject(['tools', 'agents'], (scope) => {
     const tools = lookup<ToolsLike>(scope, 'tools')
     const agents = lookup<AgentsLike>(scope, 'agents')
-    if (tools === undefined || agents === undefined) return
+    if (tools === undefined || agents === undefined) {
+      setHealth({ active: false, reason: '当前 profile 没有 tools / agents 服务' })
+      return
+    }
+    if (
+      typeof tools.getAll !== 'function'
+      && typeof tools.definitions !== 'function'
+    ) {
+      setHealth({
+        active: true,
+        reason: '工具注册表没有 getAll() / definitions()，禁止的工具可能仍然可见',
+      })
+    }
 
     /** One agent's applied restriction, so a re-apply replaces instead of stacking. */
     const applied = new Map<AgentLike, { key: string; dispose: () => void }>()
 
-    /** Hidden tool names for the current policy, from the unrestricted global view. */
-    const hiddenNames = (): string[] => {
+    /**
+     * Hidden tool names for the current policy, from the unrestricted global view.
+     *
+     * Returns undefined when the registry cannot be read. `sync` keeps the
+     * previous restriction in that case instead of lifting it: a failed read
+     * must never reveal a tool an earlier pass had hidden.
+     */
+    const hiddenNames = (): string[] | undefined => {
+      const definitions = toolDefinitions(tools)
+      if (definitions === undefined) {
+        setHealth({
+          active: true,
+          reason: '读取工具注册表失败，已保留上一次的可见性限制',
+        })
+        return undefined
+      }
       const hidden: string[] = []
-      for (const definition of tools.definitions()) {
+      for (const definition of definitions) {
         const decision = decisionFor(definition.name)
         if (decision !== undefined && decision.permission === 'deny') hidden.push(definition.name)
       }
+      setHealth({ active: true })
       return hidden.sort()
     }
 
@@ -222,17 +337,23 @@ function installGate(ctx: Context): void {
     const sync = (agent: AgentLike): void => {
       if (applying || toreDown) return
       const previous = applied.get(agent)
-      let deny: string[]
+      let deny: string[] | undefined
       try {
         deny = hiddenNames()
       } catch {
         return
       }
+      // Keep the restriction already in force when the registry read failed.
+      if (deny === undefined) return
       const key = deny.join('\n')
       if (previous !== undefined && previous.key === key) return
-      // Nothing to hide and nothing applied yet: leave the agent alone rather
-      // than spend a restriction on every agent in a profile with no policy.
-      if (previous === undefined && deny.length === 0) return
+      // Nothing to hide: lift an earlier restriction instead of asking the
+      // registry for an empty one (which `restrict()` rejects as a filter).
+      if (deny.length === 0) {
+        previous?.dispose()
+        applied.delete(agent)
+        return
+      }
 
       applying = true
       try {
@@ -271,7 +392,13 @@ function installGate(ctx: Context): void {
     // change), and asynchronously after the first agent exists.
     onEvent(scope, 'tools/change', syncAll)
 
-    // 2. Approval: an `ask` tool stops before dispatch.
+    // 2. Approval: an `ask` tool waits for this plugin's own card.
+    //
+    // This deliberately does not return `{ kind: 'ask' }`: the product's
+    // approval service rejects every ask under the Full access preset
+    // (`approval: 'never'`) before an answerer is consulted. Doing the
+    // round-trip here keeps a tool whose own permission is 「问我」 interactive
+    // in every preset, and lets the card offer a persistent 总是放行 answer.
     onEvent(
       scope,
       'tools/pre-execute',
@@ -281,16 +408,124 @@ function installGate(ctx: Context): void {
       ): Promise<unknown> => {
         const decision = decisionFor(exec.name)
         if (decision === undefined || decision.permission !== 'ask') return next()
-        const summary = summarizeArguments(exec.arguments)
-        const subject = summary === '' ? decision.tool : `${decision.tool} · ${summary}`
-        return {
-          kind: 'ask',
-          reason: `mcp ${decision.server}: ${decision.tool}`,
-          displayReason: {
-            en: `Run ${subject} on ${decision.server}?`,
-            zh: `允许在 ${decision.server} 上执行 ${subject}？`,
-          },
+        if (exec.signal?.aborted === true) return { kind: 'cancel' }
+
+        const argKeys = argumentKeys(exec.arguments)
+        const audit = createApprovalAudit(exec.agent?.session, {
+          server: decision.server,
+          tool: decision.tool,
+          toolName: exec.name,
+          ...exec.callId === undefined ? {} : { callId: exec.callId },
+          argKeys,
+        })
+        const askedAt = new Date().toISOString()
+        let approvalId: string | undefined
+        const result = await requestToolApproval({
+          sessionId: exec.agent?.id === undefined ? undefined : String(exec.agent.id),
+          server: decision.server,
+          tool: decision.tool,
+          toolName: exec.name,
+          ...exec.callId === undefined ? {} : { callId: exec.callId },
+          argKeys,
+          arguments: exec.arguments,
+          signal: exec.signal,
+          onAsked: audit === undefined
+            ? undefined
+            : (view) => {
+                audit.asked(view.id, askedAt)
+                // Publish the id only after the append succeeds: a decided
+                // event without its asked pair is worse than no audit at all.
+                approvalId = view.id
+              },
+        })
+
+        /**
+         * Append the decided event. A failed append on a grant fails the call
+         * closed: a decision that cannot be logged must not authorize a tool.
+         */
+        const auditDecision = (outcome: McpApprovalAuditOutcome, policyWritten = false): string | undefined => {
+          if (audit === undefined || approvalId === undefined) return undefined
+          try {
+            audit.decided(approvalId, outcome, policyWritten, new Date().toISOString())
+            return undefined
+          } catch (error) {
+            return `审批结果记录失败：${error instanceof Error ? error.message : String(error)}`
+          }
         }
+
+        if (result.kind === 'allow') {
+          const failure = auditDecision('allow')
+          if (failure !== undefined) return approvalDenial(failure, 'APPROVAL_UNAVAILABLE')
+          return next()
+        }
+
+        if (result.kind === 'always') {
+          let policyWritten = false
+          let policyAudited = false
+          try {
+            await updateServerPolicy(profileDir, decision.server, (current) => ({
+              fallback: current.fallback,
+              tools: { ...current.tools, [decision.tool]: 'allow' },
+            }))
+            policyWritten = true
+            await reloadGatePolicy(profileDir)
+            audit?.policyChanged({
+              from: 'ask',
+              to: 'allow',
+              ...approvalId === undefined ? {} : { approvalId },
+              at: new Date().toISOString(),
+            })
+            policyAudited = true
+            notifyMcpToolAllowed(exec.agent, decision.server, decision.tool)
+          } catch {
+            // The current call stays allowed even if persistence failed; a
+            // write error must not turn an explicit allow into a denial.
+          }
+          if (policyWritten && audit !== undefined && !policyAudited) {
+            // The permission changed, but the change itself could not be
+            // audited; refuse this call rather than leave a misleading trail.
+            auditDecision('unavailable', true)
+            return approvalDenial(
+              `权限已写入，但变更审计失败：${decision.server} 上的 ${decision.tool} 未被执行`,
+              'APPROVAL_UNAVAILABLE',
+            )
+          }
+          const failure = auditDecision('always', policyWritten)
+          if (failure !== undefined) return approvalDenial(failure, 'APPROVAL_UNAVAILABLE')
+          return next()
+        }
+
+        if (result.kind === 'deny') {
+          auditDecision('deny')
+          return approvalDenial(
+            `用户拒绝了在 ${decision.server} 上执行 ${decision.tool}`,
+            'APPROVAL_REJECTED',
+          )
+        }
+
+        if (result.kind === 'cancelled') {
+          auditDecision('cancel')
+          return { kind: 'cancel' }
+        }
+
+        if (result.kind === 'timeout') {
+          auditDecision('timeout')
+          return approvalDenial(
+            `等待审批超时：${decision.server} 上的 ${decision.tool} 未被执行`,
+            'APPROVAL_UNAVAILABLE',
+          )
+        }
+
+        // result.kind === 'unavailable'
+        auditDecision('unavailable')
+        const why = result.reason === 'no-client'
+          ? '没有可用的审批界面（页面未连接或已关闭）'
+          : result.reason === 'no-session'
+            ? '这次调用没有可路由的会话'
+            : result.reason === 'audit'
+              ? '审批审计写入失败'
+              : '审批请求未能建立'
+        return approvalDenial(`${why}：${decision.server} 上的 ${decision.tool} 未被执行`, 'APPROVAL_UNAVAILABLE')
       },
     )
 

@@ -41,6 +41,7 @@ import {
   MCP_BLOCK_BEGIN,
   MCP_BLOCK_END,
   MCP_CLIENT_PACKAGE,
+  MCP_CLIENT_VERSION,
   MCP_MANAGER_ROUTE,
   MCP_MAX_BODY_BYTES,
   MCP_ROW_ID_PREFIX,
@@ -49,6 +50,7 @@ import {
   buildPatchRow,
   isObject,
   maskSecretMap,
+  McpInputError,
   nonEmptyString,
   normalizeServerInput,
   parseImportText,
@@ -72,6 +74,7 @@ import {
   createState,
   exchangeCode,
   loadStore,
+  refreshTokens,
   registerClient,
   resolveOAuth,
   saveStore,
@@ -79,10 +82,12 @@ import {
   type LoopbackServer,
   type OAuthMetadata,
 } from './oauth'
-import { reloadGatePolicy } from './gate'
+import { mcpGateHealth, reloadGatePolicy } from './gate'
+import { answerPendingApproval, clearPendingApprovals, listPendingApprovals, noteApprovalClientSeen } from './approval-broker'
 import {
   isPermission,
   readPolicy,
+  removeServerPolicy,
   summarize,
   updateServerPolicy,
   type ServerPolicy,
@@ -136,11 +141,19 @@ interface ToolDefinitionFace {
 
 /** Structural face of the product's tools registry (optional). */
 interface ToolsService {
+  /**
+   * Current product API (dsh-tools 0.2.3+): every entry the unscoped root
+   * lists. This is the only public read that still names MCP tools.
+   */
+  getAll?(scope?: undefined): readonly ToolDefinitionFace[]
+  /** Older product API that returned every definition without a scope. */
+  definitions?(scope?: undefined): readonly ToolDefinitionFace[]
+  /** Older product API returning the model-facing schemas. */
+  schemas?(scope?: undefined): readonly ToolDefinitionFace[]
   view?(scope: undefined): {
     readonly knownNames?: Iterable<string>
     readonly visible?: ReadonlyMap<string, ToolDefinitionFace>
   } | undefined
-  schemas?(scope?: undefined): readonly ToolDefinitionFace[]
 }
 
 /**
@@ -186,7 +199,10 @@ const ENDPOINT_METHODS: Readonly<Record<string, string>> = {
   '/diagnose': 'POST',
   '/oauth/start': 'POST',
   '/oauth/poll': 'GET',
+  '/oauth/refresh': 'POST',
   '/tools': 'POST',
+  '/approvals': 'GET',
+  '/approvals/answer': 'POST',
 }
 
 /** Effect label the route registration is owned by. */
@@ -210,6 +226,38 @@ interface OAuthFlow {
 
 const OAUTH_FLOWS = new Map<string, OAuthFlow>()
 const PROBES = new Map<string, { readonly at: number; readonly result: ProbeResult }>()
+
+/**
+ * Per-file transaction queues.
+ *
+ * Every mutation is read → modify → write on one YAML document. Without a
+ * queue, two concurrent actions (two windows, or an OAuth callback landing
+ * while a save runs) read the same text and the later write erases the
+ * earlier one. One promise chain per path is enough: the writes are tiny.
+ */
+const FILE_LOCKS = new Map<string, Promise<void>>()
+
+/**
+ * Run one read-modify-write transaction on a file, after every earlier one.
+ * @param key - absolute file path (or another stable lock name).
+ * @param run - transaction body; must not call withFileLock for the same key.
+ */
+export async function withFileLock<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const previous = FILE_LOCKS.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const current = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const tail = previous.then(() => current)
+  FILE_LOCKS.set(key, tail)
+  await previous
+  try {
+    return await run()
+  } finally {
+    release()
+    if (FILE_LOCKS.get(key) === tail) FILE_LOCKS.delete(key)
+  }
+}
 
 interface ProbeResult {
   readonly state: 'auth' | 'reachable' | 'down'
@@ -885,6 +933,15 @@ export async function adoptUnmanaged(
   names?: readonly string[],
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<McpAdoptResult> {
+  return withFileLock(resolvePatchFile(env), () => adoptUnmanagedLocked(ctx, names, env))
+}
+
+/** Body of {@link adoptUnmanaged}, run while holding the patch transaction. */
+async function adoptUnmanagedLocked(
+  ctx: Context,
+  names: readonly string[] | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<McpAdoptResult> {
   const raw = await readPatchText(env)
   const managed = rowsFromText(raw)
   const candidates = scanUnmanagedRows(raw)
@@ -976,19 +1033,19 @@ function listTools(
   if (tools === undefined) return []
   try {
     const out: McpToolSummary[] = []
-    // Public API first: schemas() returns name + description + parameters.
-    if (typeof tools.schemas === 'function') {
-      for (const schema of tools.schemas(undefined) ?? []) {
-        const name = typeof schema?.name === 'string' ? schema.name : ''
-        if (!name.startsWith(prefix)) continue
-        out.push({
-          name: name.slice(prefix.length),
-          description: typeof schema.description === 'string' ? schema.description : '',
-          ...(schema.parameters !== undefined ? { parameters: schema.parameters } : {}),
-        })
-      }
-      if (out.length > 0) return out.sort((a, b) => a.name.localeCompare(b.name, 'en'))
+    // Current API first: getAll() is the only public read that still lists
+    // MCP entries after dsh-tools moved to scoped registries. The legacy
+    // definitions()/schemas() readers stay for older products.
+    for (const definition of toolDefinitions(tools)) {
+      const name = typeof definition?.name === 'string' ? definition.name : ''
+      if (!name.startsWith(prefix)) continue
+      out.push({
+        name: name.slice(prefix.length),
+        description: typeof definition.description === 'string' ? definition.description : '',
+        ...(definition.parameters !== undefined ? { parameters: definition.parameters } : {}),
+      })
     }
+    if (out.length > 0) return out.sort((a, b) => a.name.localeCompare(b.name, 'en'))
     // Runtime still exposes view() (TS-private); use it for count + optional desc.
     const view = tools.view?.(undefined)
     const visible = view?.visible
@@ -1013,6 +1070,32 @@ function listTools(
   } catch {
     return []
   }
+}
+
+/**
+ * Read every tool definition through whichever API this product exposes.
+ *
+ * dsh-tools 0.2.3 replaced `definitions()` / `schemas()` with `getAll()` for
+ * scoped registries. A reader that no longer exists must not hide the tool
+ * list, so each candidate is tried in turn.
+ *
+ * @param tools - the tools service from the plugin context.
+ */
+function toolDefinitions(tools: ToolsService): readonly ToolDefinitionFace[] {
+  const readers: ReadonlyArray<() => readonly ToolDefinitionFace[] | undefined> = [
+    () => (typeof tools.getAll === 'function' ? tools.getAll(undefined) : undefined),
+    () => (typeof tools.definitions === 'function' ? tools.definitions() : undefined),
+    () => (typeof tools.schemas === 'function' ? tools.schemas(undefined) : undefined),
+  ]
+  for (const read of readers) {
+    try {
+      const value = read()
+      if (value !== undefined && value.length > 0) return value
+    } catch {
+      // This product version has no such read, or has no root selected yet.
+    }
+  }
+  return []
 }
 
 /**
@@ -1055,27 +1138,6 @@ async function applyRow(
   }
 }
 
-/** Open a URL in the user's default browser without shelling through cmd.exe. */
-function openExternal(url: string): void {
-  const candidates: Array<[string, string[]]> = process.platform === 'win32'
-    ? [['rundll32.exe', ['url.dll,FileProtocolHandler', url]]]
-    : [[process.platform === 'darwin' ? 'open' : 'xdg-open', [url]]]
-  for (const [command, args] of candidates) {
-    try {
-      const child = spawn(command, args, {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      })
-      child.on('error', () => undefined)
-      child.unref()
-      return
-    } catch {
-      // Try the next candidate.
-    }
-  }
-}
-
 /** Probe one HTTP MCP endpoint with a tiny initialize call. */
 async function probeHttp(server: McpServerView, fresh = false): Promise<ProbeResult> {
   const key = `${server.name}|${server.url}`
@@ -1102,7 +1164,7 @@ async function probeHttp(server: McpServerView, fresh = false): Promise<ProbeRes
         params: {
           protocolVersion: '2025-06-18',
           capabilities: {},
-          clientInfo: { name: 'dsh-session-map', version: '0.1.0' },
+          clientInfo: { name: 'dsh-session-map', version: MCP_CLIENT_VERSION },
         },
       }),
       signal: controller.signal,
@@ -1147,16 +1209,33 @@ export async function buildManagerState(
   options: { readonly fresh?: boolean } = {},
 ): Promise<McpManagerState> {
   const rows = await loadPatchRows(env)
-  const unmanaged = classifyUnmanaged(scanUnmanagedRows(await readPatchText(env)), rows)
+  const [raw, gatePolicy, oauthStore] = await Promise.all([
+    readPatchText(env),
+    readPolicy(resolveProfileDir(env)),
+    loadStore(resolveOAuthFile(env)),
+  ])
+  const unmanaged = classifyUnmanaged(scanUnmanagedRows(raw), rows)
   const loader = lookup<LoaderService>(ctx, 'loader')
   const tools = lookup<ToolsService>(ctx, 'tools')
-  const gatePolicy = await readPolicy(resolveProfileDir(env))
-  const servers: McpServerView[] = []
 
-  for (const row of rows) {
+  const bases = rows.map((row) => {
     const base = viewFromPatchRow(row)
-    const entry = findEntry(loader, row)
-    const toolList = listTools(tools, `mcp__${base.name}__`)
+    return {
+      base,
+      entry: findEntry(loader, row),
+      toolList: listTools(tools, `mcp__${base.name}__`),
+    }
+  })
+
+  // Probe every HTTP server that registered no tools at the same time: one
+  // unreachable endpoint should cost one timeout, not one per server.
+  const probes = new Map<number, ProbeResult>()
+  await Promise.all(bases.map(async (item, index) => {
+    if (!item.base.enabled || item.toolList.length > 0 || item.base.transport !== 'http') return
+    probes.set(index, await probeHttp(item.base, options.fresh === true))
+  }))
+
+  const servers: McpServerView[] = bases.map(({ base, entry, toolList }, index) => {
     const toolCount = toolList.length
     const live = entry !== null && entry.disabled !== true
     let state = base.state
@@ -1165,19 +1244,24 @@ export async function buildManagerState(
 
     if (!base.enabled) {
       state = 'off'
+      message = ''
     } else if (toolCount > 0) {
       state = 'online'
+      message = ''
     } else if (base.transport === 'http') {
-      const probe = await probeHttp(base, options.fresh === true)
-      message = probe.message
-      state = probe.state === 'auth' ? 'auth' : probe.state === 'reachable' ? 'idle' : 'down'
-      oauth = probe.state === 'auth'
+      const probe = probes.get(index)
+      message = probe?.message ?? ''
+      state = probe?.state === 'auth' ? 'auth' : probe?.state === 'reachable' ? 'idle' : 'down'
+      oauth = probe?.state === 'auth'
       if (oauth) resolveOAuth(base.url).catch(() => undefined)
+      else if (state === 'idle' && message === '') message = '已连上，未暴露工具'
     } else {
       state = live ? 'idle' : 'down'
-      message = live ? '启动中' : '未启动'
+      message = live ? '已启动，等待工具注册' : '未启动'
     }
 
+    const oauthRefreshable = oauth
+      && oauthStore.servers[base.name]?.refreshToken !== undefined
     const policyEntry = gatePolicy.servers[base.name]
     // A server without a policy still renders the controls: its tools are all
     // unnamed and fall back to "allow", and the first click creates the entry.
@@ -1191,7 +1275,7 @@ export async function buildManagerState(
       : { fallback, ...summarize(toolList.map((item) => item.name), policyEntry) }
     const showPolicy = policyEntry !== undefined || toolList.length > 0
 
-    servers.push(maskView({
+    return maskView({
       ...base,
       state,
       message,
@@ -1199,9 +1283,10 @@ export async function buildManagerState(
       toolList: permissioned,
       live,
       oauth,
+      oauthRefreshable,
       ...(showPolicy ? { policy: policyView } : {}),
-    }))
-  }
+    })
+  })
 
   return {
     patchFile: resolvePatchFile(env),
@@ -1209,6 +1294,7 @@ export async function buildManagerState(
     updatedAt: new Date().toISOString(),
     servers: sortServers(servers),
     unmanaged: [...unmanaged].sort((a, b) => a.name.localeCompare(b.name, 'en')),
+    gate: mcpGateHealth(),
   }
 }
 
@@ -1257,7 +1343,7 @@ const INITIALIZE_BODY = {
   params: {
     protocolVersion: '2025-06-18',
     capabilities: {},
-    clientInfo: { name: 'dsh-session-map', version: '0.1.0' },
+    clientInfo: { name: 'dsh-session-map', version: MCP_CLIENT_VERSION },
   },
 } as const
 
@@ -1525,6 +1611,67 @@ function rebuildRow(previous: McpPatchRow, enabled: boolean): McpPatchRow {
   return row
 }
 
+/**
+ * Refuse a serverName that a hand-written row outside the managed block uses.
+ *
+ * Two rows with one serverName produce one ambiguous tool namespace, and the
+ * loader decides which one wins. The adoption flow already refuses the pair;
+ * creating or importing did not.
+ *
+ * @param raw - current patch text.
+ * @param name - name the caller wants to create.
+ * @param previousName - old name of the row being edited, when editing.
+ */
+function assertNameNotUnmanaged(raw: string, name: string, previousName: string): void {
+  if (name === previousName) return
+  if (!scanUnmanagedRows(raw).some((candidate) => candidate.name === name)) return
+  throw new McpHostError(
+    'conflict',
+    `管理块之外已有同名服务器「${name}」；请先收编它，或换一个名字`,
+  )
+}
+
+/**
+ * Forget everything tied to a server that is being removed.
+ *
+ * Both stores key their records by serverName, so a later server that reuses
+ * the name would inherit the old permission rules and OAuth token. Cleanup is
+ * best effort: failing to remove a token must not fail the patch removal.
+ *
+ * @param env - environment for path resolution.
+ * @param name - serverName being removed.
+ */
+async function forgetServerState(
+  env: Readonly<Record<string, string | undefined>>,
+  name: string,
+): Promise<void> {
+  try {
+    const profileDir = resolveProfileDir(env)
+    await removeServerPolicy(profileDir, name)
+    await reloadGatePolicy(profileDir)
+  } catch {
+    // A stale policy entry is not worth failing the removal over.
+  }
+  try {
+    const oauthPath = resolveOAuthFile(env)
+    const store = await loadStore(oauthPath)
+    let changed = false
+    if (store.servers[name] !== undefined) {
+      delete store.servers[name]
+      changed = true
+    }
+    for (const key of Object.keys(store.clients)) {
+      if (key === name || key.startsWith(`${name}|`)) {
+        delete store.clients[key]
+        changed = true
+      }
+    }
+    if (changed) await saveStore(oauthPath, store)
+  } catch {
+    // Same rule for the token store.
+  }
+}
+
 async function handleState(
   ctx: Context,
   url: URL,
@@ -1550,11 +1697,13 @@ async function handleReconnect(
   const row = rows.find((item) => item.config.serverName === name)
   if (row === undefined) throw new McpHostError('not-found', `服务器 "${name}" 不存在`)
   PROBES.delete(`${name}|${String(row.config.url ?? '')}`)
-  let warning: { readonly code: McpFailureCode; readonly message: string } | undefined
-  if (row.config.transport !== 'streamable-http') {
-    const applied = await applyRow(ctx, row, 'save')
-    if (!applied.ok) warning = { code: 'loader-error', message: applied.error }
-  }
+  // Re-apply for both transports: a wedged HTTP client needs a new loader
+  // entry just as much as a dead stdio child does. Clearing the probe cache
+  // alone never reconnected anything.
+  const applied = await applyRow(ctx, row, 'save')
+  const warning = applied.ok
+    ? undefined
+    : { code: 'loader-error' as const, message: applied.error }
   const state = await buildManagerState(ctx, process.env, { fresh: true })
   sendJson(response, 200, { ok: true, state, ...(warning !== undefined ? { warning } : {}) })
 }
@@ -1568,41 +1717,48 @@ async function handleServer(
   // Accept either a bare form payload or `{ server: … }` from older clients.
   const rawInput = isObject(body.server) ? body.server : body
   const input = normalizeServerInput(rawInput)
-  const rows = await loadPatchRows()
-  const previousName = nonEmptyString(body.previousName) ?? input.name
-  if (
-    rows.some((row) =>
-      row.config.serverName === input.name && row.config.serverName !== previousName)
-  ) {
-    throw new McpHostError('conflict', `服务器 "${input.name}" 已存在`)
-  }
-  const previous = rows.find((row) => row.config.serverName === previousName)
-  const row = buildPatchRow(input, previous)
-  const next = previous === undefined
-    ? [...rows, row]
-    : rows.map((item) => (item === previous ? row : item))
-  await writePatchRows(next)
+  const env = process.env
+
+  const row = await withFileLock(resolvePatchFile(env), async () => {
+    const rows = await loadPatchRows(env)
+    const raw = await readPatchText(env)
+    // Resolve the row being edited by its id (the form sends it) or by the
+    // documented previousName. A create must never silently overwrite an
+    // existing server that happens to share the new name.
+    const targetId = nonEmptyString(input.id)
+    const explicitPrevious = nonEmptyString(body.previousName)
+    const previous = targetId !== undefined
+      ? rows.find((item) => item.id === targetId)
+      : explicitPrevious !== undefined
+        ? rows.find((item) => item.config.serverName === explicitPrevious)
+        : undefined
+    const duplicate = rows.find((item) =>
+      item !== previous && item.config.serverName === input.name)
+    if (duplicate !== undefined) {
+      throw new McpHostError('conflict', `服务器 "${input.name}" 已存在`)
+    }
+    assertNameNotUnmanaged(raw, input.name, previous?.config.serverName ?? '')
+    const built = buildPatchRow(input, previous)
+    const next = previous === undefined
+      ? [...rows, built]
+      : rows.map((item) => (item === previous ? built : item))
+    await writePatchRows(next, env)
+    return built
+  })
   // Clear a stale probe when the URL may have changed.
   if (row.config.transport === 'streamable-http') {
     PROBES.delete(`${row.config.serverName}|${String(row.config.url ?? '')}`)
   }
   const applied = await applyRow(ctx, row, 'save')
-  const state = await buildManagerState(ctx)
+  const state = await buildManagerState(ctx, env)
   const server = state.servers.find((item) => item.name === row.config.serverName)
   if (server === undefined) {
     throw new McpHostError('internal', '写入后找不到服务器视图')
   }
-  if (!applied.ok) {
-    // Patch write succeeded; surface the loader fault without rolling back.
-    sendJson(response, 200, {
-      ok: true,
-      server,
-      state,
-      warning: { code: 'loader-error' as const, message: applied.error },
-    })
-    return
-  }
-  sendJson(response, 200, { ok: true, server, state })
+  const warning = applied.ok
+    ? undefined
+    : { code: 'loader-error' as const, message: applied.error }
+  sendJson(response, 200, { ok: true, server, state, ...(warning !== undefined ? { warning } : {}) })
 }
 
 async function handleToggle(
@@ -1613,17 +1769,28 @@ async function handleToggle(
   const body = await readBodyRecord(request)
   const name = requiredField(body, 'name')
   const enabled = body.enabled !== false
-  const rows = await loadPatchRows()
-  const index = rows.findIndex((row) => row.config.serverName === name)
-  if (index < 0) throw new McpHostError('not-found', `服务器 "${name}" 不存在`)
-  const previous = rows[index]
-  if (previous === undefined) throw new McpHostError('not-found', `服务器 "${name}" 不存在`)
-  const row = rebuildRow(previous, enabled)
-  const next = rows.slice()
-  next[index] = row
-  await writePatchRows(next)
-  await applyRow(ctx, row, 'save')
-  sendJson(response, 200, { ok: true, state: await buildManagerState(ctx) })
+  const env = process.env
+
+  const row = await withFileLock(resolvePatchFile(env), async () => {
+    const rows = await loadPatchRows(env)
+    const index = rows.findIndex((item) => item.config.serverName === name)
+    const previous = index < 0 ? undefined : rows[index]
+    if (previous === undefined) throw new McpHostError('not-found', `服务器 "${name}" 不存在`)
+    const built = rebuildRow(previous, enabled)
+    const next = rows.slice()
+    next[index] = built
+    await writePatchRows(next, env)
+    return built
+  })
+  const applied = await applyRow(ctx, row, 'save')
+  const warning = applied.ok
+    ? undefined
+    : { code: 'loader-error' as const, message: applied.error }
+  sendJson(response, 200, {
+    ok: true,
+    state: await buildManagerState(ctx, env),
+    ...(warning !== undefined ? { warning } : {}),
+  })
 }
 
 async function handleRemove(
@@ -1633,15 +1800,28 @@ async function handleRemove(
 ): Promise<void> {
   const body = await readBodyRecord(request)
   const name = requiredField(body, 'name')
-  const rows = await loadPatchRows()
-  const row = rows.find((item) => item.config.serverName === name)
-  if (row === undefined) throw new McpHostError('not-found', `服务器 "${name}" 不存在`)
-  await writePatchRows(rows.filter((item) => item !== row))
-  await applyRow(ctx, row, 'remove')
+  const env = process.env
+
+  const row = await withFileLock(resolvePatchFile(env), async () => {
+    const rows = await loadPatchRows(env)
+    const target = rows.find((item) => item.config.serverName === name)
+    if (target === undefined) throw new McpHostError('not-found', `服务器 "${name}" 不存在`)
+    await writePatchRows(rows.filter((item) => item !== target), env)
+    return target
+  })
+  const applied = await applyRow(ctx, row, 'remove')
+  await forgetServerState(env, name)
   if (row.config.transport === 'streamable-http') {
     PROBES.delete(`${name}|${String(row.config.url ?? '')}`)
   }
-  sendJson(response, 200, { ok: true, state: await buildManagerState(ctx) })
+  const warning = applied.ok
+    ? undefined
+    : { code: 'loader-error' as const, message: applied.error }
+  sendJson(response, 200, {
+    ok: true,
+    state: await buildManagerState(ctx, env),
+    ...(warning !== undefined ? { warning } : {}),
+  })
 }
 
 async function handleAdopt(
@@ -1676,26 +1856,74 @@ async function handleImport(
   if (inputs.length === 0) {
     throw new McpHostError('bad-request', '没有从 JSON 里读出一台服务器')
   }
-  let rows = await loadPatchRows()
+  const env = process.env
+
   const imported: string[] = []
-  for (const input of inputs) {
-    const previous = rows.find((row) => row.config.serverName === input.name)
-    const row = buildPatchRow(input, previous)
-    rows = previous === undefined
-      ? [...rows, row]
-      : rows.map((item) => (item === previous ? row : item))
-    imported.push(input.name)
-  }
-  await writePatchRows(rows)
+  const rows = await withFileLock(resolvePatchFile(env), async () => {
+    let current = await loadPatchRows(env)
+    const raw = await readPatchText(env)
+    for (const input of inputs) {
+      const previous = current.find((row) => row.config.serverName === input.name)
+      if (previous === undefined) assertNameNotUnmanaged(raw, input.name, '')
+      const row = buildPatchRow(input, previous)
+      current = previous === undefined
+        ? [...current, row]
+        : current.map((item) => (item === previous ? row : item))
+      imported.push(input.name)
+    }
+    await writePatchRows(current, env)
+    return current
+  })
+
+  const failures: string[] = []
   for (const name of imported) {
     const row = rows.find((item) => item.config.serverName === name)
-    if (row !== undefined) await applyRow(ctx, row, 'save')
+    if (row === undefined) continue
+    const applied = await applyRow(ctx, row, 'save')
+    if (!applied.ok) failures.push(`${name}: ${applied.error}`)
   }
+  const warning = failures.length === 0
+    ? undefined
+    : { code: 'loader-error' as const, message: failures.join('；') }
   sendJson(response, 200, {
     ok: true,
-    state: await buildManagerState(ctx),
+    state: await buildManagerState(ctx, env),
     imported,
+    ...(warning !== undefined ? { warning } : {}),
   })
+}
+
+/**
+ * List the tool calls waiting for this plugin's approval card.
+ * @param url - request URL, optionally carrying `sessionId`.
+ * @param response - route response.
+ */
+async function handleApprovals(url: URL, response: RouteResponse): Promise<void> {
+  noteApprovalClientSeen()
+  const sessionId = nonEmptyString(url.searchParams.get('sessionId')) ?? undefined
+  sendJson(response, 200, { ok: true, approvals: listPendingApprovals(sessionId) })
+}
+
+/**
+ * Answer one pending approval from the browser card.
+ * @param request - POST body `{ id, decision }`.
+ * @param response - route response.
+ */
+async function handleApprovalAnswer(
+  request: RouteRequest,
+  response: RouteResponse,
+): Promise<void> {
+  noteApprovalClientSeen()
+  const body = await readBodyRecord(request)
+  const id = requiredField(body, 'id')
+  const decision = body.decision
+  if (decision !== 'allow' && decision !== 'deny' && decision !== 'always') {
+    throw new McpHostError('bad-request', 'decision 必须是 allow / deny / always')
+  }
+  if (!answerPendingApproval(id, decision)) {
+    throw new McpHostError('not-found', '这次审批已经结束')
+  }
+  sendJson(response, 200, { ok: true })
 }
 
 async function handleExport(ctx: Context, response: RouteResponse): Promise<void> {
@@ -1819,9 +2047,11 @@ async function handleOAuthStart(
     (error: unknown) => {
       flow.status = 'error'
       flow.error = errorMessage(error)
+      // The browser never came back: stop listening instead of holding the
+      // callback port until someone happens to poll this flow again.
+      void loopback.close().catch(() => undefined)
     },
   )
-  openExternal(authorizationUrl)
   sendJson(response, 200, {
     ok: true,
     result: { flowId, authorizationUrl },
@@ -1872,39 +2102,47 @@ async function handleOAuthPoll(
       flow.resource,
     )
     const header = authorizationHeader(tokens)
-    const oauthPath = resolveOAuthFile()
-    const store = await loadStore(oauthPath)
-    const rows = await loadPatchRows()
-    const index = rows.findIndex((row) => row.config.serverName === flow.name)
-    const serverUrl = index >= 0 ? String(rows[index]?.config.url ?? '') : ''
-    store.servers[flow.name] = {
-      clientId: flow.clientId,
-      serverUrl,
-      tokenEndpoint: flow.metadata.token_endpoint,
-      tokenType: typeof tokens.token_type === 'string' ? tokens.token_type : undefined,
-      accessToken: tokens.access_token,
-      expiresIn: typeof tokens.expires_in === 'number' ? tokens.expires_in : undefined,
-      obtainedAt: Date.now(),
-    }
-    await saveStore(oauthPath, store)
+    const env = process.env
+    const oauthPath = resolveOAuthFile(env)
+    const obtainedAt = Date.now()
+    const expiresIn = typeof tokens.expires_in === 'number' ? tokens.expires_in : undefined
+    const refreshToken = typeof tokens.refresh_token === 'string'
+      ? tokens.refresh_token
+      : undefined
 
-    if (index >= 0) {
-      const row = rows[index]
-      if (row !== undefined) {
-        const headers = { ...stringMap(row.config.headers), Authorization: header }
-        const config = { ...row.config, headers }
-        const next = rows.slice()
-        next[index] = {
-          id: row.id,
-          name: MCP_CLIENT_PACKAGE,
-          ...(row.disabled === true ? { disabled: true as const } : {}),
-          config,
-        }
-        await writePatchRows(next)
-        PROBES.delete(`${flow.name}|${String(config.url ?? '')}`)
-        await applyRow(ctx, next[index]!, 'save')
+    await withFileLock(resolvePatchFile(env), async () => {
+      const store = await loadStore(oauthPath)
+      const rows = await loadPatchRows(env)
+      const index = rows.findIndex((row) => row.config.serverName === flow.name)
+      const serverUrl = index >= 0 ? String(rows[index]?.config.url ?? '') : ''
+      store.servers[flow.name] = {
+        clientId: flow.clientId,
+        serverUrl,
+        tokenEndpoint: flow.metadata.token_endpoint,
+        tokenType: typeof tokens.token_type === 'string' ? tokens.token_type : undefined,
+        accessToken: tokens.access_token,
+        ...(refreshToken !== undefined ? { refreshToken } : {}),
+        ...(expiresIn !== undefined ? { expiresIn } : {}),
+        ...(expiresIn !== undefined ? { expiresAt: obtainedAt + expiresIn * 1000 } : {}),
+        obtainedAt,
       }
-    }
+      await saveStore(oauthPath, store)
+      if (index < 0) return
+      const row = rows[index]
+      if (row === undefined) return
+      const headers = { ...stringMap(row.config.headers), Authorization: header }
+      const config = { ...row.config, headers }
+      const next = rows.slice()
+      next[index] = {
+        id: row.id,
+        name: MCP_CLIENT_PACKAGE,
+        ...(row.disabled === true ? { disabled: true as const } : {}),
+        config,
+      }
+      await writePatchRows(next, env)
+      PROBES.delete(`${flow.name}|${String(config.url ?? '')}`)
+      await applyRow(ctx, next[index]!, 'save')
+    })
     flow.status = 'done'
     await flow.loopback.close().catch(() => undefined)
     OAUTH_FLOWS.delete(flowId)
@@ -1919,6 +2157,97 @@ async function handleOAuthPoll(
       result: { status: 'error' as const, message: flow.error },
     })
   }
+}
+
+/**
+ * Refresh one HTTP server's token with the stored refresh token.
+ *
+ * The product only accepts static headers, so a refreshed token has to be
+ * written back into the patch row and hot-applied, exactly like a login.
+ *
+ * @param ctx - plugin context (loader hot-apply).
+ * @param request - POST body `{ name }`.
+ * @param response - route response.
+ */
+async function handleOAuthRefresh(
+  ctx: Context,
+  request: RouteRequest,
+  response: RouteResponse,
+): Promise<void> {
+  const body = await readBodyRecord(request)
+  const name = requiredField(body, 'name')
+  const env = process.env
+  const row = (await loadPatchRows(env)).find((item) => item.config.serverName === name)
+  if (row === undefined) throw new McpHostError('not-found', `服务器 "${name}" 不存在`)
+  if (row.config.transport !== 'streamable-http' || typeof row.config.url !== 'string') {
+    throw new McpHostError('bad-request', '只有 HTTP 服务器可以刷新令牌')
+  }
+
+  const oauthPath = resolveOAuthFile(env)
+  const stored = (await loadStore(oauthPath)).servers[name]
+  if (stored === undefined || stored.refreshToken === undefined) {
+    throw new McpHostError('oauth-error', '没有保存的 refresh_token，请重新登录')
+  }
+
+  const discovery = await resolveOAuth(row.config.url).catch(() => undefined)
+  if (discovery === undefined) {
+    throw new McpHostError('oauth-error', '这个地址没有暴露 OAuth 配置，无法刷新令牌')
+  }
+  const tokens = await refreshTokens(
+    discovery.metadata,
+    stored.clientId,
+    stored.refreshToken,
+    discovery.resource,
+  ).catch((error: unknown) => {
+    throw new McpHostError('oauth-error', errorMessage(error))
+  })
+
+  const header = authorizationHeader(tokens)
+  const obtainedAt = Date.now()
+  const expiresIn = typeof tokens.expires_in === 'number' ? tokens.expires_in : undefined
+  const rotated = typeof tokens.refresh_token === 'string'
+    ? tokens.refresh_token
+    : stored.refreshToken
+  let warning: { readonly code: McpFailureCode; readonly message: string } | undefined
+
+  await withFileLock(resolvePatchFile(env), async () => {
+    const rows = await loadPatchRows(env)
+    const index = rows.findIndex((item) => item.config.serverName === name)
+    const target = index < 0 ? undefined : rows[index]
+    if (target === undefined) throw new McpHostError('not-found', `服务器 "${name}" 不存在`)
+    const headers = { ...stringMap(target.config.headers), Authorization: header }
+    const config = { ...target.config, headers }
+    const next = rows.slice()
+    next[index] = {
+      id: target.id,
+      name: MCP_CLIENT_PACKAGE,
+      ...(target.disabled === true ? { disabled: true as const } : {}),
+      config,
+    }
+    await writePatchRows(next, env)
+
+    const store = await loadStore(oauthPath)
+    store.servers[name] = {
+      ...stored,
+      accessToken: tokens.access_token,
+      tokenType: typeof tokens.token_type === 'string' ? tokens.token_type : stored.tokenType,
+      refreshToken: rotated,
+      ...(expiresIn !== undefined ? { expiresIn } : {}),
+      ...(expiresIn !== undefined ? { expiresAt: obtainedAt + expiresIn * 1000 } : {}),
+      obtainedAt,
+    }
+    await saveStore(oauthPath, store)
+
+    PROBES.delete(`${name}|${String(config.url ?? '')}`)
+    const applied = await applyRow(ctx, next[index]!, 'save')
+    if (!applied.ok) warning = { code: 'loader-error', message: applied.error }
+  })
+
+  sendJson(response, 200, {
+    ok: true,
+    state: await buildManagerState(ctx, env, { fresh: true }),
+    ...(warning !== undefined ? { warning } : {}),
+  })
 }
 
 /**
@@ -2033,8 +2362,17 @@ async function dispatch(
     case '/oauth/poll':
       await handleOAuthPoll(ctx, url, response)
       return
+    case '/oauth/refresh':
+      await handleOAuthRefresh(ctx, request, response)
+      return
     case '/tools':
       await handleToolPolicy(ctx, request, response)
+      return
+    case '/approvals':
+      await handleApprovals(url, response)
+      return
+    case '/approvals/answer':
+      await handleApprovalAnswer(request, response)
       return
     default:
       throw new McpHostError('bad-request', `未知的接口：${method} ${url.pathname}`)
@@ -2061,20 +2399,10 @@ export function installMcpManagerHost(ctx: Context): void {
     try {
       await dispatch(ctx, request, response)
     } catch (error: unknown) {
-      // normalizeServerInput throws plain Error with Chinese messages.
-      if (error instanceof Error && !(error instanceof McpHostError)) {
-        const message = error.message
-        if (
-          message.includes('名称')
-          || message.includes('请求体')
-          || message.includes('填写')
-          || message.includes('导入')
-          || message.includes('合法')
-          || message.includes('识别')
-        ) {
-          sendFailure(response, 400, 'bad-request', message)
-          return
-        }
+      // Form and import failures are typed; never guess from the message text.
+      if (error instanceof McpInputError) {
+        sendFailure(response, 400, 'bad-request', error.message)
+        return
       }
       sendFromError(response, error)
     }
@@ -2084,6 +2412,8 @@ export function installMcpManagerHost(ctx: Context): void {
     () => webServer.register({ kind: 'prefix', path: MCP_MANAGER_ROUTE, handler }),
     ROUTE_EFFECT_LABEL,
   )
+  // A plugin reload or Host teardown must not leave a tool waiting forever.
+  ctx.effect(() => () => { clearPendingApprovals() }, 'mcp-approval: settle pending')
 }
 
 /** Test-only probe cache clear. */

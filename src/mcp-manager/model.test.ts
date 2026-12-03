@@ -5,6 +5,8 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  MCP_SECRET_MASK,
+  McpInputError,
   adoptFromEnvelope,
   buildExportText,
   buildPatchRow,
@@ -16,6 +18,7 @@ import {
   summariseParameters,
   viewFromPatchRow,
   type McpAdoptEnvelope,
+  type McpPatchRow,
   type McpServerView,
 } from './model'
 
@@ -37,6 +40,11 @@ describe('normalizeServerInput', () => {
   it('rejects a bad serverName', () => {
     expect(() => normalizeServerInput({ name: 'bad name', transport: 'stdio', command: 'x' }))
       .toThrow(/1–32/)
+  })
+
+  it('marks validation failures with a typed error', () => {
+    expect(() => normalizeServerInput({ name: 'bad name', transport: 'stdio', command: 'x' }))
+      .toThrow(McpInputError)
   })
 
   it('requires an http(s) url for http transport', () => {
@@ -74,6 +82,77 @@ describe('buildPatchRow / viewFromPatchRow', () => {
     expect(row.disabled).toBe(true)
     expect(viewFromPatchRow(row).state).toBe('off')
   })
+
+  it('counts !!js expressions the form cannot render', () => {
+    const row: McpPatchRow = {
+      id: 'mcp-session-map-docs',
+      name: '@deepseek-ai/dsh-mcp-client',
+      config: {
+        serverName: 'docs',
+        transport: 'streamable-http',
+        url: 'https://mcp.example.com/docs',
+        headers: {
+          Authorization: { __js: 'env.DOCS_TOKEN' },
+          Accept: 'application/json',
+        } as unknown as Record<string, string>,
+      },
+    }
+    expect(viewFromPatchRow(row).expressionCount).toBe(1)
+  })
+})
+
+describe('buildPatchRow merge safety', () => {
+  const previous = (): McpPatchRow => ({
+    id: 'mcp-session-map-docs',
+    name: '@deepseek-ai/dsh-mcp-client',
+    config: {
+      serverName: 'docs',
+      transport: 'streamable-http',
+      url: 'https://mcp.example.com/docs',
+      headers: {
+        Authorization: 'Bearer real-token',
+        'X-Api-Key': { __js: 'env.DOCS_KEY' },
+      } as unknown as Record<string, string>,
+    },
+  })
+
+  const save = (headers: Record<string, string>, before = previous()): McpPatchRow =>
+    buildPatchRow(
+      normalizeServerInput({
+        name: 'docs',
+        transport: 'http',
+        url: 'https://mcp.example.com/docs',
+        headers,
+      }),
+      before,
+    )
+
+  it('keeps the stored secret when the form echoes the mask', () => {
+    const row = save({ Authorization: MCP_SECRET_MASK })
+    expect(row.config.headers?.Authorization).toBe('Bearer real-token')
+  })
+
+  it('keeps an omitted !!js expression untouched', () => {
+    const row = save({ Authorization: 'Bearer new-token' })
+    expect(row.config.headers?.Authorization).toBe('Bearer new-token')
+    expect(row.config.headers?.['X-Api-Key']).toEqual({ __js: 'env.DOCS_KEY' })
+  })
+
+  it('deletes a key written with an empty value', () => {
+    const row = save({ Authorization: '' })
+    expect(row.config.headers?.Authorization).toBeUndefined()
+    // An untouched expression still survives a deletion next to it.
+    expect(row.config.headers?.['X-Api-Key']).toEqual({ __js: 'env.DOCS_KEY' })
+  })
+
+  it('adds a new key without dropping the others', () => {
+    const row = save({ 'X-Trace': '1' })
+    expect(row.config.headers).toEqual({
+      Authorization: 'Bearer real-token',
+      'X-Api-Key': { __js: 'env.DOCS_KEY' },
+      'X-Trace': '1',
+    })
+  })
 })
 
 describe('parseImportText / buildExportText', () => {
@@ -106,6 +185,8 @@ describe('parseImportText / buildExportText', () => {
         tools: 2,
         live: true,
         oauth: false,
+        oauthRefreshable: false,
+        expressionCount: 0,
         command: 'npx',
         args: ['-y', 'pkg'],
         env: {},

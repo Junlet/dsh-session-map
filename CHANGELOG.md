@@ -2,7 +2,7 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [0.10.0] — 2026-11-29
+## [0.13.0] — 2026-12-03
 
 ### 新增
 
@@ -29,7 +29,100 @@
 - 新增 `src/ui/`：`measure.ts`（按元素宽度排版、量可用高度）、`pointer.ts`（触屏判定）、`breakpoints.ts`（八处分档阈值）。
 - 新增纯函数模块与测试：`session-map/gesture.ts`、`session-map/layout.ts`、`git-workspace/window/log-layout.ts`、`push-layout.ts`、`mcp-manager/layout.ts`、`quote-to-chat/placement.ts`。
 - 各界面根节点接受可选 `width`（测试与审计用），并输出 `data-compact` / `data-panes` 供样式与测试断言。
-- `pnpm typecheck`、`pnpm test`、`pnpm build` 均通过：680 个用例通过；16 个 Git 安全集成用例与 1 个只在 `pnpm audit:mobile` 时运行的排版 fixture 默认跳过。
+- `pnpm typecheck`、`pnpm test`、`pnpm build` 均通过：730 个用例通过；16 个 Git 安全集成用例与 1 个只在 `pnpm audit:mobile` 时运行的排版 fixture 默认跳过。
+
+## [0.12.1] — 2026-12-03
+
+### 修复
+
+- **会话列表显示原生审批标记**：自定义 MCP 审批的 pending interaction 现在使用 DSH 认识的 `kind: 'approval'`，会话标题前会出现原生黄色警示点，右侧时间替换为「待审批」。卡片选择仍靠 `instanceof`，不会和 DSH 原生审批卡互相抢占。
+
+## [0.12.0] — 2026-12-03
+
+### 新增
+
+- **审批审计**：每次 MCP 审批都会写入三条 log-only 会话事件——`mcp/approval-asked`、`mcp/approval-decided`、`mcp/tool-policy-changed`。参数只记录字段名，不记录值；asked 写入失败时请求直接按不可用拒绝，decided 写入失败时已授予的调用也会被拒绝，避免“执行了但没记录”。
+- **策略变更提示**：「总是放行」写入策略后，通过 `agent.inject` 给模型排一条 notice，告诉它该工具已改为「放行」；MCP 页监听 `dsh-mcp-policy-changed` 并重新拉取 state，权限行会自动更新。
+- **无审批界面快速失败**：浏览器每次轮询 `/approvals` 都会留下心跳；新请求 3 秒内没有心跳就按不可用拒绝，页面关闭或旧客户端不会再把工具挂满 5 分钟。
+
+### 变更
+
+- 审批结果不再一律按拒绝结算：用户拒绝返回带 `APPROVAL_REJECTED` 的 deny，超时和没有审批界面返回 `APPROVAL_UNAVAILABLE`，调用被取消返回 `cancel`。
+- 有审批界面时仍保留 5 分钟等待窗口。
+
+## [0.11.2] — 2026-12-03
+
+### 修复
+
+- **审批卡宽度对齐输入框**：卡片此前 `width:100%` 铺满会话区域，窄屏桌面下显得过宽。现在按 `--dsh-composer-card-max-width` 限宽并居中，左右留出边距，与 DSH 原生输入框和审批卡同宽。
+
+## [0.11.1] — 2026-12-03
+
+### 修复
+
+- **审批卡改成输入框接管**：自定义弹窗不再注册到 `shell.overlay` 并盖一层全页蒙版，而是注册成 `conversation.composer` 链上的一项，只在会话底部替换输入框——和 DSH 原生审批卡的位置一致，对话内容始终可见。
+- **浅色主题下不再白字白底**：卡片此前混用了暗色兜底和主题 token，浅色主题下参数值几乎不可见。现在所有颜色都取自 DSH 主题 token，警告/错误/成功底色用 token 的 `color-mix` 生成，两种主题都正常。
+- 待审批队列改为发布成 Session pending interaction，由 composer 链选中本卡片；同一 Session 一次显示一张，多个 Session 各自显示自己的卡片。
+
+## [0.11.0] — 2026-12-02
+
+### 新增
+
+- **自定义 MCP 工具审批弹窗**：设为「问我」的工具不再交给 DSH 的审批卡，而是停在本插件自己的全局弹窗上。弹窗显示服务器、工具、参数摘要与完整 JSON，提供「拒绝 / 允许一次 / 总是放行」三个动作；「总是放行」会二次确认，确认后把该工具的权限从「问我」改成「放行」并写入 `mcp-tool-policy.json`，以后不再询问。设计稿见 `docs/approval-panel.html`。
+- **完全权限模式仍按工具权限弹窗**：DSH 的「完全权限」预设会把审批策略设成 `never`，服务层在 answerer 之前就把所有 `ask` 拒掉。现在权限门在 `tools/pre-execute` 自己完成审批往返，因此「放行」的工具直接执行、「禁止」的工具被守卫拒绝，而「问我」的工具在完全权限模式下仍会弹出审批卡。
+
+### 内部
+
+- 新增 `mcp-manager/approval-broker.ts`：Host 侧待审批队列，按 session 过滤，支持超时、调用取消与拒绝兜底；新增 `/approvals`、`/approvals/answer` 路由。
+- 权限门的 ask 分支改为等待审批队列；「总是放行」在批准当前调用前写入策略并重载门。
+- 浏览器侧新增 `approval-overlay.ts`，注册到 `shell.overlay`，轮询待审批并按设计稿渲染；补 broker、gate 接管与路由测试。
+
+## [0.10.2] — 2026-12-02
+
+### 修复
+
+- **读取失败不再放开权限**：权限门以前把「读不到工具注册表」当成「没有要隐藏的工具」，于是注册表偶发读失败或再次换接口时，已生效的禁止会被静默撤销。现在区分「空集合」与「读取失败」：失败时保留上一次的限制，拿到可信清单才更新。
+- **权限门状态可见**：安装门时探测 registry 接口；门没装上、没有 tools/agents 服务、或读注册表失败时，MCP 页顶部显示「权限门未完全生效：原因」，不再静默。此前这类故障唯一的痕迹是工具莫名其妙可见。
+
+### 内部
+
+- 新增真实 `@deepseek-ai/dsh-tools` 包的契约测试：断言 `getAll` / `restrict` / `guard` 存在、旧 `definitions` / `schemas` / `view` 已移除。单元测试里的假 registry 正是上次漏掉接口改名的地方。
+- `devDependencies` 增加 `@deepseek-ai/dsh-tools@0.2.3-alpha.3`，仅测试使用，不进入发布产物。
+
+## [0.10.1] — 2026-12-02
+
+### 修复
+
+- **工具列表恢复**：DSH 0.2.3 的 `dsh-tools` 把 `schemas()` / `view()` 换成了公开的 `getAll(scope)`，MCP 页仍在读旧接口，于是所有服务器的工具数都是 0、详情显示「工具列表不可用」。现在优先读 `getAll()`，旧版接口保留为回退；诊断里的工具数同样恢复。
+- **「禁止」重新生效**：权限门用 `definitions()` 计算隐藏集，新版没有这个方法，异常被吞掉后所有被禁止的工具仍然可见（调用守卫还能拦，但模型看得到 schema）。现在同样改读 `getAll()`。
+- 解除某台服务器的限制时不再以空过滤器调用 `restrict()`（新版会直接拒绝），改为复用旧 disposer 干净地放开。
+
+## [0.10.0] — 2026-12-02
+
+### 修复
+
+- **编辑保存不再覆盖密钥**：详情页展示的是遮罩值，编辑表单此前会把 `••••••••` 当成真实值写回 `cordis.patch.yml`，任何一次「改个超时再保存」都会把 Authorization / `*_TOKEN` 覆盖成圆点。现在 Host 端改为按 key 合并——遮罩值视为未修改，未提交的键保留原值，空值才删除；`!!js` 表达式也不再被表单写丢（此前视图会丢弃非字符串值，保存即删除）。
+- **删除服务器会清理残留**：移除时同时删除 `mcp-tool-policy.json` 里的策略和 OAuth store 里的令牌/客户端记录；同名服务器以后重建，不会继承旧的权限规则或旧 token。
+- **启停 / 删除 / 导入不再吞掉 loader 错误**：与「保存」一致，patch 已写入但热应用失败时会返回 `warning`，页面以警告条显示，而不是静默成功。
+- **HTTP「重连」真的重连**：此前只清探测缓存、不重挂 loader 条目；现在 stdio 与 HTTP 都会重新应用条目。
+- **OAuth 不再开两个窗口**：Host 端的 `openExternal` 与页面里的 `window.open` 会各开一次；现在只由详情页横幅里的链接打开（用户手势，不会被弹窗拦截），并且链接只属于发起登录的那台服务器。
+- **手工改策略立即生效**：监听 profile 目录里的 `mcp-tool-policy.json`，外部编辑或多窗口写入不再需要重启 Host。
+
+### 改进
+
+- **HTTP 探活并发**：状态页此前串行探测每台 HTTP 服务器，每台最多 6 秒；现在并发执行，多台不可达也只需一个超时。
+- **状态文案更诚实**：可连通但没暴露工具时显示「已连上，未暴露工具」，stdio 已启动但工具未注册时显示「已启动，等待工具注册」，不再一律叫「启动中」。
+- **手动刷新令牌**：登录时保存 `refresh_token` 与过期时间；返回 401 且存在 refresh token 时，详情页出现「刷新令牌」，换取新令牌后写回 patch 并热应用。令牌文件权限收紧为 `0600`。
+- **新建不再静默覆盖**：表单编辑按行 id 定位目标，新建时撞上已存在的 serverName 直接返回冲突；此前「添加」一个同名服务器会悄悄改成更新它。
+- **新建 / 导入拦截同名未纳管行**：管理块之外已有同名手写行时返回冲突并提示先收编或改名，避免一个 serverName 对应两份配置。
+- **列表行无障碍**：行容器由嵌套 `<button>`（HTML 非法）改为可聚焦的 `role="button"`，启停开关仍是独立按钮，Enter / Space 可选中。
+- **表单错误类型化**：`normalizeServerInput` / `parseImportText` 抛出带 code 的 `McpInputError`，路由不再靠匹配「名称」「请求体」等中文关键词判断 400。
+
+### 内部
+
+- patch 与策略文件的读-改-写各加一条按文件路径的异步队列，并发保存/启停/收编不再互相覆盖；OAuth 回写也在同一把锁内完成。
+- `client.ts` 从 2900 行拆成 `copy.ts`（文案）、`css.ts`（样式）、`draft.ts`（表单/列表纯函数）、`runtime.ts`（同源请求）与渲染器本体；新增 `draft.test.ts`。
+- MCP 模块新增回归用例：遮罩回写、`!!js` 回写、删除清理、未纳管同名冲突、串行锁顺序、策略并发编辑。`pnpm typecheck`、`pnpm build` 通过，MCP 模块 80 个用例通过。
 
 ## [0.9.0] — 2026-11-22
 

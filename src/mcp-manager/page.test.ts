@@ -19,6 +19,8 @@ const SERVER: McpServerView = {
   tools: 2,
   live: true,
   oauth: false,
+  oauthRefreshable: false,
+  expressionCount: 0,
   command: 'npx',
   args: ['-y', 'demo-mcp'],
   env: {},
@@ -35,6 +37,7 @@ const STATE: McpManagerState = {
   updatedAt: '2026-11-29T05:00:00.000Z',
   servers: [SERVER],
   unmanaged: [],
+  gate: { active: true },
 }
 
 const noop = (): void => {}
@@ -50,8 +53,11 @@ function page(extra: { readonly width: number; readonly selectedName: string | n
     updatedAt: STATE.updatedAt,
     staleFailure: null,
     actionFailure: null,
+    actionWarning: null,
     actionBusy: false,
     oauthBusy: false,
+    refreshBusy: false,
+    authUrl: null,
     adoptNotice: null,
     onSearch: noop,
     onFilter: noop,
@@ -66,6 +72,7 @@ function page(extra: { readonly width: number; readonly selectedName: string | n
     onDiagnose: noop,
     onDelete: noop,
     onLogin: noop,
+    onRefreshToken: noop,
     onReconnect: noop,
     permBusy: false,
     onToolPermission: noop,

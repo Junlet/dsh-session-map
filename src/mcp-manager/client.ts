@@ -2,10 +2,10 @@
  * Browser half of the Conversation → MCP tab.
  *
  * Renders the approved design screens (list/detail master-detail, add/edit
- * form, auth banner, empty state, diagnose transcript, import/export) and
- * talks only to the Host's same-origin `/plugin-mcp-manager` routes. Wire
- * types and envelope parsers live in `./model`; this module owns fetch,
- * Chinese copy, AbortControllers, and the theme-token stylesheet.
+ * form, auth banner, empty state, diagnose transcript, import/export). Wire
+ * calls live in `./runtime`, pure form/list helpers in `./draft`, wording in
+ * `./copy`, and the stylesheet in `./css`; this module is only the renderer
+ * and its state machine.
  *
  * @module dsh-session-map/mcp-manager/client
  */
@@ -15,199 +15,38 @@ import { errorText } from '../session-map/format'
 import { mcpPaneMode } from './layout'
 import { useElementWidth, useFillHeight } from '../ui/measure'
 import {
-  MCP_CLIENT_PACKAGE,
-  MCP_DEFAULT_TIMEOUT_MS,
-  MCP_MANAGER_ROUTE,
-  MCP_ROW_ID_PREFIX,
   MCP_SERVER_NAME_RE,
-  adoptFromEnvelope,
-  checkOkEnvelope,
-  diagnoseFromEnvelope,
-  exportFromEnvelope,
   formatParameterSummary,
-  normalizeServerInput,
-  oauthPollFromEnvelope,
-  oauthStartFromEnvelope,
-  stateFromEnvelope,
-  type McpAdoptEnvelope,
-  type McpAdoptResult,
-  type McpDiagnoseEnvelope,
-  type McpDiagnoseResult,
-  type McpExportEnvelope,
-  type McpExportResult,
   type McpManagerState,
-  type McpOAuthPollEnvelope,
-  type McpOAuthPollResult,
-  type McpOAuthStartEnvelope,
-  type McpOAuthStartResult,
-  type McpOkEnvelope,
   type McpServerInput,
   type McpServerState,
   type McpServerView,
-  type McpStateEnvelope,
   type McpToolSummary,
   type McpTransport,
   type McpUnmanagedView,
   type ToolPermission,
 } from './model'
 
-/** Fixed UI copy; Chinese-first like the other Conversation seats. */
-const COPY = {
-  title: 'MCP',
-  description: '管理当前 profile 的原生 dsh-mcp-client 服务器：增删改、启停、HTTP 鉴权；写入 cordis.patch.yml。',
-  import: '导入',
-  export: '导出',
-  add: '添加服务器',
-  searchPlaceholder: '搜索名称、命令或 URL',
-  filterAll: '全部',
-  filterOnline: '已连接',
-  filterAuth: '需鉴权',
-  filterOff: '已禁用',
-  refresh: '刷新',
-  refreshing: '读取中…',
-  loading: '正在读取 MCP 服务器…',
-  retry: '重试',
-  updatedPrefix: '更新于 ',
-  staleFailure: '本次刷新失败，下面仍是上一次读到的结果。',
-  emptyTitle: '还没有 MCP 服务器',
-  emptyBody: '添加一条 stdio 或 streamable-http 配置，或粘贴 Claude / Codex 的 mcpServers JSON。保存后会出现在对话标签栏「MCP」页。',
-  emptyCtaAdd: '添加第一台服务器',
-  emptyCtaImport: '从 JSON 导入',
-  importJson: '导入 JSON',
-  edit: '编辑',
-  diagnose: '诊断',
-  delete: '删除',
-  reconnect: '重连',
-  reconnecting: '连接中…',
-  login: '登录',
-  loggingIn: '登录中…',
-  authTitle: '需要登录',
-  authBody: '服务器返回 401。将走 OAuth 2.1（authorization code + PKCE），Token 写回 Authorization 头。',
-  toolsTitle: '工具',
-  toolsHintPrefix: '模型侧名称形如 mcp__',
-  toolsHintSuffix: '__*',
-  toolsUnavailableTitle: '工具列表不可用',
-  toolsUnavailableBody: '完成登录并刷新后，这里会列出工具。',
-  toolsDownBody: '服务暂时连不上。点「重连」再试一次，或打开「诊断」看完整日志。',
-  toolsCountOnlyTitlePrefix: '已注册 ',
-  toolsCountOnlyTitleSuffix: ' 个工具',
-  toolsCountOnlyBody: '名称与描述还没加载到详情。请完全重启 DeepSeek Harness（不只是刷新网页）后再点「刷新」。',
-  toolsSearchPlaceholder: '搜索工具名称或描述',
-  toolsNoMatch: '没有匹配的工具',
-  toolsParamsEmpty: '无参数',
-  toolsParamsExpand: '展开 schema',
-  toolsParamsCollapse: '收起 schema',
-  toolsMatchPrefix: '显示 ',
-  toolsMatchMid: ' / ',
-  toolsMatchSuffix: ' 个',
-  permTitle: '工具权限',
-  permAllow: '放行',
-  permAsk: '问我',
-  permDeny: '禁止',
-  permBulkAllow: '全部放行',
-  permBulkAsk: '全部问我',
-  permBulkDeny: '全部禁止',
-  permDefaultDeny: '新工具默认禁止',
-  permDefaultBody: '以后新增的工具自动藏起来，不会自己变成可用。',
-  permDefaultPrefix: '默认 · ',
-  permDefaultTitlePrefix: '新工具默认',
-  permDefaultDenyBody: '以后新增的工具自动藏起来，不会自己变成可用。',
-  permDefaultAllowBody: '以后新增的工具直接可用。要收紧就点「全部禁止」。',
-  permDefaultAskBody: '以后新增的工具，每次调用都要你确认一次。',
-  permUnnamedPrefix: '未点名 ',
-  permCountsMid: ' · ',
-  permAllowPrefix: '放行 ',
-  permAskPrefix: '问我 ',
-  permDenyPrefix: '禁止 ',
-  fieldTransport: '传输',
-  fieldCommand: '命令',
-  fieldArgs: '参数',
-  fieldEnv: '环境变量',
-  fieldCwd: '工作目录',
-  fieldUrl: 'URL',
-  fieldHeaders: '请求头',
-  fieldTimeout: '调用超时',
-  fieldReconnect: '自动重连',
-  reconnectOn: '开',
-  reconnectOff: '关',
-  namespacePrefix: 'mcp__',
-  configIdPrefix: '配置 id：',
-  nsPrefix: '工具命名空间 ',
-  formAddTitle: '添加服务器',
-  formEditTitle: '编辑服务器',
-  formDesc: '写入当前 profile 的 cordis.patch.yml；serverName 在同一作用域内唯一。',
-  cancel: '取消',
-  save: '保存',
-  saving: '保存中…',
-  labelName: 'serverName',
-  hintName: '仅 [A-Za-z0-9_-]，最长 32；工具名会变成 mcp__<name>__*',
-  labelTransport: '传输',
-  transportStdio: 'stdio',
-  transportHttp: 'streamable-http',
-  labelCommand: '命令',
-  labelArgs: '参数（每行一个）',
-  labelEnv: '环境变量（KEY=VALUE，每行一个）',
-  hintEnv: '支持字面量或 $VAR；保存后密钥默认遮罩显示',
-  labelCwd: '工作目录（可选）',
-  labelUrl: 'URL',
-  labelHeaders: '请求头（KEY=VALUE，每行一个）',
-  advanced: '高级',
-  labelTimeout: '调用超时 ms',
-  labelReconnect: '自动重连',
-  enabled: '启用',
-  previewTitle: '将写入的片段',
-  formNoteTitle: '注意',
-  formNoteBody: '保存后热应用到 loader。HTTP 若返回 401，详情页会出现「登录」；Token 明文写入 patch，请勿分享该文件。',
-  diagnoseTitle: '诊断',
-  diagnoseDesc: '一次性探测：stdio 抓取约 6 秒 stdout/stderr；HTTP 跑 initialize + tools/list。',
-  diagnoseBack: '← ',
-  copyLog: '复制日志',
-  rerun: '重新诊断',
-  diagnosing: '诊断中…',
-  diagnoseTarget: '目标',
-  diagnoseNoteTitle: '说明',
-  diagnoseNoteBody: '诊断是一次性探针，不会留下常驻连接。HTTP 若 401，transcript 会附带 OAuth 元数据；密钥在日志里始终遮罩。',
-  importTitle: '导入 JSON',
-  importDesc: '粘贴 Claude / Codex 的 mcpServers JSON，或服务器数组 / 名称映射。',
-  importPlaceholder: '{\n  "mcpServers": {\n    "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"] }\n  }\n}',
-  importRun: '导入',
-  importing: '导入中…',
-  exportTitle: '导出',
-  exportCopied: '已复制到剪贴板',
-  exportDownload: '下载 JSON',
-  exportCopy: '复制',
-  stateOnline: '已连接',
-  stateAuth: '需鉴权',
-  stateIdle: '启动中',
-  stateDown: '不可用',
-  stateOff: '已禁用',
-  confirmDelete: '确定删除服务器「',
-  confirmDeleteSuffix: '」吗？会从 cordis.patch.yml 移除。',
-  confirmDiscard: '放弃未保存的修改？',
-  noSelection: '点击左侧服务器查看详情。',
-  noMatch: '没有匹配的服务器。',
-  unauthorizedHint: '未设置 · 登录后写入 Bearer Token',
-  unmanagedTitlePrefix: '检测到 ',
-  unmanagedTitleSuffix: ' 台未纳管的服务器',
-  unmanagedBody: '它们是 cordis.patch.yml 里管理块之外的手写行，本页看不到、也管不了。',
-  adoptRun: '收编',
-  adopting: '收编中…',
-  adoptConfirmCrumb: '收编未纳管服务器',
-  adoptConfirmTitlePrefix: '把 ',
-  adoptConfirmTitleSuffix: ' 台服务器移入管理',
-  adoptBody: '手写的行会从 cordis.patch.yml 的原位置删除，原文移入 dsh-session-map 管理块：配置一字不动（含 Authorization），行 ID 保持不变，loader 加载的还是同一批条目，服务不会断线。',
-  adoptWriteLabel: '写入',
-  adoptGo: '确认收编',
-  adoptDonePrefix: '已收编 ',
-  adoptDoneNamesMid: ' 台：',
-  adoptDoneSuffix: ' 现在由本页管理',
-  adoptSkippedMid: '；',
-  adoptSkippedSuffix: '，已跳过',
-  adoptNoneFound: '没有发现可收编的服务器',
-} as const
+import { COPY } from './copy'
+import { MCP_MANAGER_CSS } from './css'
+import {
+  draftFromServer,
+  filterCount,
+  formatClock,
+  inputFromDraft,
+  matchesFilter,
+  matchesSearch,
+  previewYaml,
+  serverMeta,
+  stateLabel,
+  type FilterKind,
+  type FormDraft,
+} from './draft'
+import { createMcpManagerRuntime, isAbortError, type McpManagerRuntime } from './runtime'
 
-/** List filter chips. */
-type FilterKind = 'all' | 'online' | 'auth' | 'off'
+export { createMcpManagerRuntime } from './runtime'
+export type { McpActionResult, McpManagerRuntime } from './runtime'
+export { MCP_MANAGER_CSS } from './css'
 
 /** Top-level view modes inside the tab. */
 type ViewMode =
@@ -216,395 +55,6 @@ type ViewMode =
   | { readonly kind: 'diagnose'; readonly server: McpServerView }
   | { readonly kind: 'import' }
   | { readonly kind: 'export'; readonly text: string }
-
-/** Everything the tab needs from its Host. */
-export interface McpManagerRuntime {
-  /** Read the assembled MCP manager state; `fresh` bypasses the probe cache. */
-  loadState(signal: AbortSignal, fresh?: boolean): Promise<McpManagerState>
-  /** Create or update one server. */
-  saveServer(input: McpServerInput, signal: AbortSignal): Promise<void>
-  /** Enable or disable one server by name. */
-  toggleServer(name: string, enabled: boolean, signal: AbortSignal): Promise<void>
-  /** Retry one server: re-probe and re-apply its loader entry. */
-  reconnect(name: string, signal: AbortSignal): Promise<McpManagerState>
-  /** Remove one server by name. */
-  removeServer(name: string, signal: AbortSignal): Promise<void>
-  /** Adopt out-of-block rows into the managed block. */
-  adoptUnmanaged(
-    names: readonly string[] | undefined,
-    signal: AbortSignal,
-  ): Promise<McpAdoptResult>
-  /** Import Claude/Codex-style JSON text. */
-  importText(text: string, signal: AbortSignal): Promise<void>
-  /** Export current servers as mcpServers JSON. */
-  exportText(signal: AbortSignal): Promise<McpExportResult>
-  /** Run a one-shot diagnose probe. */
-  diagnose(name: string, signal: AbortSignal): Promise<McpDiagnoseResult>
-  /** Start an OAuth flow for an HTTP server. */
-  oauthStart(name: string, signal: AbortSignal): Promise<McpOAuthStartResult>
-  /** Poll an OAuth flow until done/error. */
-  oauthPoll(flowId: string, signal: AbortSignal): Promise<McpOAuthPollResult>
-  /** Answer one tool of one server. */
-  setToolPermission(
-    name: string,
-    tool: string,
-    permission: ToolPermission,
-    signal: AbortSignal,
-  ): Promise<McpManagerState>
-  /** Answer every tool of one server at once. */
-  setAllToolPermissions(
-    name: string,
-    permission: ToolPermission,
-    signal: AbortSignal,
-  ): Promise<McpManagerState>
-}
-
-/** One Host request description. */
-interface HostRequest {
-  readonly method: 'GET' | 'POST'
-  readonly body?: unknown
-}
-
-/** Absolute same-origin URL, or the path under SSR/tests. */
-function routeUrl(path: string): string {
-  const base = typeof document === 'undefined' ? undefined : document.baseURI
-  return base === undefined ? path : new URL(path, base).toString()
-}
-
-/** Whether an unknown thrown value is an abort. */
-function isAbortError(error: unknown): boolean {
-  return typeof error === 'object' && error !== null
-    && (error as { readonly name?: unknown }).name === 'AbortError'
-}
-
-/** Whether the caller's signal cancelled the request. */
-function aborted(signal: AbortSignal, error: unknown): boolean {
-  return signal.aborted || isAbortError(error)
-}
-
-/** Untyped body to one envelope type after a shape guard. */
-function envelopeOf<T>(body: unknown): T {
-  if (typeof body !== 'object' || body === null) {
-    throw new Error('Host 返回的 MCP 数据格式不正确')
-  }
-  return body as T
-}
-
-/** Fetch one Host route and decode its JSON body. */
-async function requestHost(path: string, request: HostRequest, signal: AbortSignal): Promise<unknown> {
-  try {
-    const init: RequestInit = { method: request.method, cache: 'no-store', signal }
-    if (request.method === 'POST') {
-      init.headers = { 'Content-Type': 'application/json' }
-      if (request.body !== undefined) init.body = JSON.stringify(request.body)
-    }
-    const response = await fetch(routeUrl(path), init)
-    const text = await response.text()
-    if (text === '') {
-      throw new Error(`Host 没有返回 MCP 数据（HTTP ${response.status}）`)
-    }
-    try {
-      return JSON.parse(text) as unknown
-    } catch {
-      throw new Error(`Host 返回了无法解析的响应（HTTP ${response.status}）`)
-    }
-  } catch (error) {
-    if (aborted(signal, error)) throw error
-    throw error instanceof Error ? error : new Error(String(error))
-  }
-}
-
-/**
- * Build the tab runtime over the running page.
- * @param _ctx - browser root context (unused; same-origin HTTP only).
- */
-export function createMcpManagerRuntime(_ctx: Context): McpManagerRuntime {
-  return {
-    async loadState(signal, fresh) {
-      const query = fresh === true ? '?fresh=1' : ''
-      const body = await requestHost(`${MCP_MANAGER_ROUTE}/state${query}`, { method: 'GET' }, signal)
-      return stateFromEnvelope(envelopeOf<McpStateEnvelope>(body))
-    },
-    async saveServer(input, signal) {
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/server`,
-        { method: 'POST', body: input },
-        signal,
-      )
-      checkOkEnvelope(envelopeOf<McpOkEnvelope>(body))
-    },
-    async toggleServer(name, enabled, signal) {
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/toggle`,
-        { method: 'POST', body: { name, enabled } },
-        signal,
-      )
-      checkOkEnvelope(envelopeOf<McpOkEnvelope>(body))
-    },
-    async reconnect(name, signal) {
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/reconnect`,
-        { method: 'POST', body: { name } },
-        signal,
-      )
-      return stateFromEnvelope(envelopeOf<McpStateEnvelope>(body))
-    },
-    async removeServer(name, signal) {
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/remove`,
-        { method: 'POST', body: { name } },
-        signal,
-      )
-      checkOkEnvelope(envelopeOf<McpOkEnvelope>(body))
-    },
-    async adoptUnmanaged(names, signal) {
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/adopt`,
-        { method: 'POST', body: names === undefined ? {} : { names } },
-        signal,
-      )
-      return adoptFromEnvelope(envelopeOf<McpAdoptEnvelope>(body))
-    },
-    async importText(text, signal) {
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/import`,
-        { method: 'POST', body: { text } },
-        signal,
-      )
-      checkOkEnvelope(envelopeOf<McpOkEnvelope>(body))
-    },
-    async exportText(signal) {
-      const body = await requestHost(`${MCP_MANAGER_ROUTE}/export`, { method: 'GET' }, signal)
-      return exportFromEnvelope(envelopeOf<McpExportEnvelope>(body))
-    },
-    async diagnose(name, signal) {
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/diagnose`,
-        { method: 'POST', body: { name } },
-        signal,
-      )
-      return diagnoseFromEnvelope(envelopeOf<McpDiagnoseEnvelope>(body))
-    },
-    async oauthStart(name, signal) {
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/oauth/start`,
-        { method: 'POST', body: { name } },
-        signal,
-      )
-      return oauthStartFromEnvelope(envelopeOf<McpOAuthStartEnvelope>(body))
-    },
-    async oauthPoll(flowId, signal) {
-      const query = new URLSearchParams({ flowId })
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/oauth/poll?${query.toString()}`,
-        { method: 'GET' },
-        signal,
-      )
-      return oauthPollFromEnvelope(envelopeOf<McpOAuthPollEnvelope>(body))
-    },
-    async setToolPermission(name, tool, permission, signal) {
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/tools`,
-        { method: 'POST', body: { name, tool, permission } },
-        signal,
-      )
-      return stateFromEnvelope(envelopeOf<McpStateEnvelope>(body))
-    },
-    async setAllToolPermissions(name, permission, signal) {
-      const body = await requestHost(
-        `${MCP_MANAGER_ROUTE}/tools`,
-        { method: 'POST', body: { name, bulk: permission } },
-        signal,
-      )
-      return stateFromEnvelope(envelopeOf<McpStateEnvelope>(body))
-    },
-  }
-}
-
-/** Format one ISO timestamp as local wall-clock time. */
-function formatClock(iso: string | null): string | null {
-  if (iso === null) return null
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return null
-  return date.toLocaleTimeString('zh-CN', { hour12: false })
-}
-
-/** Human label for a connection state. */
-function stateLabel(state: McpServerState): string {
-  switch (state) {
-    case 'online': return COPY.stateOnline
-    case 'auth': return COPY.stateAuth
-    case 'idle': return COPY.stateIdle
-    case 'down': return COPY.stateDown
-    case 'off': return COPY.stateOff
-  }
-}
-
-/** One-line meta under a list row. */
-function serverMeta(server: McpServerView): string {
-  const endpoint = server.transport === 'http'
-    ? server.url
-    : [server.command, ...server.args].filter(Boolean).join(' ')
-  const parts = [endpoint]
-  if (server.state === 'online' && server.tools > 0) parts.push(`工具 ${server.tools}`)
-  if (server.message !== '') parts.push(server.message)
-  else parts.push(stateLabel(server.state))
-  return parts.filter(Boolean).join(' · ')
-}
-
-/** Format KEY=VALUE map for display / form seed. */
-function mapToLines(map: Readonly<Record<string, string>>): string {
-  return Object.entries(map).map(([key, value]) => `${key}=${value}`).join('\n')
-}
-
-/** Parse KEY=VALUE lines into a string map. */
-function linesToMap(text: string): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const raw of text.split('\n')) {
-    const line = raw.trim()
-    if (line === '') continue
-    const eq = line.indexOf('=')
-    if (eq <= 0) continue
-    const key = line.slice(0, eq).trim()
-    if (key === '') continue
-    out[key] = line.slice(eq + 1)
-  }
-  return out
-}
-
-/** Seed a form draft from an existing server or empty defaults. */
-function draftFromServer(server: McpServerView | null): FormDraft {
-  if (server === null) {
-    return {
-      id: undefined,
-      name: '',
-      transport: 'stdio',
-      enabled: true,
-      command: '',
-      argsText: '',
-      envText: '',
-      cwd: '',
-      url: '',
-      headersText: '',
-      timeoutMs: String(MCP_DEFAULT_TIMEOUT_MS),
-      reconnectEnabled: true,
-    }
-  }
-  return {
-    id: server.id,
-    name: server.name,
-    transport: server.transport,
-    enabled: server.enabled,
-    command: server.command,
-    argsText: server.args.join('\n'),
-    envText: mapToLines(server.env),
-    cwd: server.cwd,
-    url: server.url,
-    headersText: mapToLines(server.headers),
-    timeoutMs: String(server.timeoutMs),
-    reconnectEnabled: server.reconnectEnabled,
-  }
-}
-
-/** Controlled form draft. */
-interface FormDraft {
-  readonly id: string | undefined
-  readonly name: string
-  readonly transport: McpTransport
-  readonly enabled: boolean
-  readonly command: string
-  readonly argsText: string
-  readonly envText: string
-  readonly cwd: string
-  readonly url: string
-  readonly headersText: string
-  readonly timeoutMs: string
-  readonly reconnectEnabled: boolean
-}
-
-/** Build a normalize-ready payload from the draft. */
-function inputFromDraft(draft: FormDraft): McpServerInput {
-  const timeoutRaw = Number(draft.timeoutMs)
-  const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? Math.round(timeoutRaw) : undefined
-  if (draft.transport === 'http') {
-    return normalizeServerInput({
-      ...(draft.id !== undefined ? { id: draft.id } : {}),
-      name: draft.name,
-      transport: 'http',
-      enabled: draft.enabled,
-      url: draft.url,
-      headers: linesToMap(draft.headersText),
-      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      reconnectEnabled: draft.reconnectEnabled,
-    })
-  }
-  return normalizeServerInput({
-    ...(draft.id !== undefined ? { id: draft.id } : {}),
-    name: draft.name,
-    transport: 'stdio',
-    enabled: draft.enabled,
-    command: draft.command,
-    args: draft.argsText.split('\n').map(line => line.trim()).filter(line => line.length > 0),
-    env: linesToMap(draft.envText),
-    cwd: draft.cwd,
-    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-    reconnectEnabled: draft.reconnectEnabled,
-  })
-}
-
-/** YAML-ish preview fragment for the form side panel. */
-function previewYaml(draft: FormDraft): string {
-  const id = draft.id ?? `${MCP_ROW_ID_PREFIX}${draft.name || '…'}`
-  const lines = [
-    `- id: ${id}`,
-    `  name: '${MCP_CLIENT_PACKAGE}'`,
-  ]
-  if (!draft.enabled) lines.push('  disabled: true')
-  lines.push('  config:')
-  lines.push(`    serverName: ${draft.name || '…'}`)
-  if (draft.transport === 'http') {
-    lines.push('    transport: streamable-http')
-    lines.push(`    url: ${draft.url || '…'}`)
-  } else {
-    lines.push('    transport: stdio')
-    lines.push(`    command: ${draft.command || '…'}`)
-    const args = draft.argsText.split('\n').map(line => line.trim()).filter(Boolean)
-    if (args.length > 0) {
-      lines.push('    args:')
-      for (const arg of args.slice(0, 4)) lines.push(`      - ${arg}`)
-      if (args.length > 4) lines.push(`      # … +${args.length - 4}`)
-    }
-  }
-  return lines.join('\n')
-}
-
-/** Whether a server matches the search box. */
-function matchesSearch(server: McpServerView, query: string): boolean {
-  if (query === '') return true
-  const hay = [
-    server.name,
-    server.command,
-    server.url,
-    ...server.args,
-    server.message,
-  ].join(' ').toLowerCase()
-  return hay.includes(query.toLowerCase())
-}
-
-/** Whether a server matches a filter chip. */
-function matchesFilter(server: McpServerView, filter: FilterKind): boolean {
-  switch (filter) {
-    case 'all': return true
-    case 'online': return server.state === 'online'
-    case 'auth': return server.state === 'auth' || server.oauth
-    case 'off': return !server.enabled || server.state === 'off'
-  }
-}
-
-/** Count servers for one filter chip. */
-function filterCount(servers: readonly McpServerView[], filter: FilterKind): number {
-  return servers.filter(server => matchesFilter(server, filter)).length
-}
 
 /** Status dot element. */
 function StatusDot(props: { readonly state: McpServerState; readonly large?: boolean }): React.ReactElement {
@@ -676,12 +126,21 @@ function ServerRow(props: {
 }): React.ReactElement {
   const { server, active, busy, onSelect, onToggle } = props
   return React.createElement(
-    'button',
+    // A role=button container instead of a real <button>: the enable switch is
+    // its own button, and nesting one button inside another is invalid HTML
+    // that breaks keyboard focus and screen-reader activation.
+    'div',
     {
-      type: 'button',
       className: server.enabled ? 'mcp-row' : 'mcp-row mcp-row--off',
       'data-active': active ? 'true' : 'false',
+      role: 'button',
+      tabIndex: 0,
       onClick: onSelect,
+      onKeyDown: (event: React.KeyboardEvent) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        onSelect()
+      },
     },
     React.createElement(
       'div',
@@ -770,12 +229,15 @@ function defaultBody(fallback: ToolPermission): string {
 function ServerDetail(props: {
   readonly server: McpServerView | null
   readonly oauthBusy: boolean
+  readonly refreshBusy: boolean
   readonly actionBusy: boolean
   readonly permBusy: boolean
+  readonly authUrl: string | null
   readonly onEdit: () => void
   readonly onDiagnose: () => void
   readonly onDelete: () => void
   readonly onLogin: () => void
+  readonly onRefreshToken: () => void
   readonly onReconnect: () => void
   readonly onToolPermission: (tool: string, permission: ToolPermission) => void
   readonly onAllToolPermissions: (permission: ToolPermission) => void
@@ -783,12 +245,15 @@ function ServerDetail(props: {
   const {
     server,
     oauthBusy,
+    refreshBusy,
     actionBusy,
     permBusy,
+    authUrl,
     onEdit,
     onDiagnose,
     onDelete,
     onLogin,
+    onRefreshToken,
     onReconnect,
     onToolPermission,
     onAllToolPermissions,
@@ -885,16 +350,47 @@ function ServerDetail(props: {
           { className: 'mcp-authText' },
           React.createElement('div', { className: 'mcp-authTitle' }, COPY.authTitle),
           React.createElement('div', { className: 'mcp-authBody' }, COPY.authBody),
+          authUrl === null
+            ? null
+            : React.createElement('div', { className: 'mcp-authHint' }, COPY.loginOpenHint),
         ),
         React.createElement(
-          'button',
-          {
-            type: 'button',
-            className: 'mcp-btn mcp-btn--auth',
-            disabled: oauthBusy || actionBusy,
-            onClick: onLogin,
-          },
-          oauthBusy ? COPY.loggingIn : COPY.login,
+          'div',
+          { className: 'mcp-authActions' },
+          authUrl === null
+            ? null
+            : React.createElement(
+              'a',
+              {
+                className: 'mcp-btn mcp-btn--authLink',
+                href: authUrl,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+              },
+              COPY.loginOpen,
+            ),
+          server.oauthRefreshable
+            ? React.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'mcp-btn',
+                disabled: refreshBusy || oauthBusy || actionBusy,
+                onClick: onRefreshToken,
+              },
+              refreshBusy ? COPY.refreshingToken : COPY.refreshToken,
+            )
+            : null,
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              className: 'mcp-btn mcp-btn--auth',
+              disabled: oauthBusy || actionBusy,
+              onClick: onLogin,
+            },
+            oauthBusy ? COPY.loggingIn : COPY.login,
+          ),
         ),
       )
       : null,
@@ -954,6 +450,13 @@ function ServerDetail(props: {
       ),
     ),
     React.createElement('div', { className: 'mcp-fields' }, ...fields),
+    server.expressionCount > 0
+      ? React.createElement(
+        'div',
+        { className: 'mcp-exprNote' },
+        `${COPY.expressionPrefix}${server.expressionCount}${COPY.expressionSuffix}`,
+      )
+      : null,
     policy === undefined
       ? null
       : React.createElement(
@@ -1262,6 +765,7 @@ function FormPage(props: {
                   set('headersText', event.currentTarget.value)
                 },
               }),
+              React.createElement('span', { className: 'mcp-hint' }, COPY.secretHint),
             ),
           )
           : React.createElement(
@@ -1308,6 +812,7 @@ function FormPage(props: {
                 },
               }),
               React.createElement('span', { className: 'mcp-hint' }, COPY.hintEnv),
+              React.createElement('span', { className: 'mcp-hint' }, COPY.secretHint),
             ),
             React.createElement(
               'label',
@@ -1791,8 +1296,11 @@ export function ListPage(props: {
   readonly updatedAt: string | null
   readonly staleFailure: string | null
   readonly actionFailure: string | null
+  readonly actionWarning: string | null
   readonly actionBusy: boolean
   readonly oauthBusy: boolean
+  readonly refreshBusy: boolean
+  readonly authUrl: string | null
   readonly adoptNotice: string | null
   readonly onSearch: (value: string) => void
   readonly onFilter: (filter: FilterKind) => void
@@ -1807,12 +1315,13 @@ export function ListPage(props: {
   readonly onDiagnose: () => void
   readonly onDelete: () => void
   readonly onLogin: () => void
+  readonly onRefreshToken: () => void
   readonly onReconnect: (server: McpServerView) => void
   readonly permBusy: boolean
   readonly onToolPermission: (server: McpServerView, tool: string, permission: ToolPermission) => void
   readonly onAllToolPermission: (server: McpServerView, permission: ToolPermission) => void
   /**
-   * 窄档里详情页顶部的“返回列表”；宽档不渲染它。
+   * 窄档里详情页顶部的「返回列表」；宽档不渲染它。
    */
   readonly onBack?: (() => void) | undefined
   /**
@@ -1829,8 +1338,11 @@ export function ListPage(props: {
     updatedAt,
     staleFailure,
     actionFailure,
+    actionWarning,
     actionBusy,
     oauthBusy,
+    refreshBusy,
+    authUrl,
     adoptNotice,
     onSearch,
     onFilter,
@@ -1845,6 +1357,7 @@ export function ListPage(props: {
     onDiagnose,
     onDelete,
     onLogin,
+    onRefreshToken,
     onReconnect,
     permBusy,
     onToolPermission,
@@ -1901,12 +1414,15 @@ export function ListPage(props: {
   const detailNode = React.createElement(ServerDetail, {
     server: selected,
     oauthBusy,
+    refreshBusy,
     actionBusy,
     permBusy,
+    authUrl,
     onEdit,
     onDiagnose,
     onDelete,
     onLogin,
+    onRefreshToken,
     onReconnect: () => {
       if (selected !== null) onReconnect(selected)
     },
@@ -1940,6 +1456,17 @@ export function ListPage(props: {
           React.createElement('p', { className: 'mcp-desc' }, COPY.description),
         ),
       ),
+      state.gate?.active === true && state.gate.reason === undefined
+        ? null
+        : React.createElement(
+          'div',
+          { className: 'mcp-status mcp-status--warn', role: 'status' },
+          React.createElement(
+            'div',
+            { className: 'mcp-statusTitle' },
+            `${COPY.gateWarnTitle}${state.gate?.reason ?? '权限门未安装'}`,
+          ),
+        ),
       staleFailure === null
         ? null
         : React.createElement(
@@ -1962,6 +1489,17 @@ export function ListPage(props: {
           'div',
           { className: 'mcp-status mcp-status--error', role: 'alert' },
           React.createElement('div', { className: 'mcp-statusTitle' }, actionFailure),
+        ),
+      actionWarning === null
+        ? null
+        : React.createElement(
+          'div',
+          { className: 'mcp-status mcp-status--warn', role: 'status' },
+          React.createElement(
+            'div',
+            { className: 'mcp-statusTitle' },
+            `${COPY.warningTitle}${actionWarning}`,
+          ),
         ),
       showEmpty
         ? React.createElement(EmptyState, { onAdd, onImport })
@@ -2111,6 +1649,7 @@ export function createMcpManagerTab(
     const [failure, setFailure] = React.useState<string | null>(null)
     const [staleFailure, setStaleFailure] = React.useState<string | null>(null)
     const [actionFailure, setActionFailure] = React.useState<string | null>(null)
+    const [actionWarning, setActionWarning] = React.useState<string | null>(null)
     const [refreshing, setRefreshing] = React.useState(false)
     const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
     const [selectedName, setSelectedName] = React.useState<string | null>(null)
@@ -2127,6 +1666,9 @@ export function createMcpManagerTab(
     const [saving, setSaving] = React.useState(false)
     const [actionBusy, setActionBusy] = React.useState(false)
     const [oauthBusy, setOauthBusy] = React.useState(false)
+    const [refreshBusy, setRefreshBusy] = React.useState(false)
+    /** Login link for the server that started the flow, not whichever is selected. */
+    const [authLink, setAuthLink] = React.useState<{ readonly name: string; readonly url: string } | null>(null)
     const [permBusy, setPermBusy] = React.useState(false)
     const [adoptNotice, setAdoptNotice] = React.useState<string | null>(null)
 
@@ -2177,6 +1719,8 @@ export function createMcpManagerTab(
       setFailure(null)
       setStaleFailure(null)
       setActionFailure(null)
+      setActionWarning(null)
+      setAuthLink(null)
       setAdoptNotice(null)
       setUpdatedAt(null)
       setView({ kind: 'list' })
@@ -2186,6 +1730,25 @@ export function createMcpManagerTab(
         actionInFlight.current?.abort()
         oauthInFlight.current?.abort()
         permInFlight.current?.abort()
+      }
+    }, [readState])
+
+    // The approval card writes mcp-tool-policy.json behind this view. Re-read
+    // quietly so the tool's row switches to 放行 without a manual refresh.
+    React.useEffect(() => {
+      const timers: Array<ReturnType<typeof setTimeout>> = []
+      const onPolicyChanged = (): void => {
+        // The answer route returns as soon as the broker settles; the gate
+        // writes the policy just after that. Re-read immediately and twice
+        // more so the row updates even when the write lands a tick later.
+        void readState(true, true)
+        timers.push(setTimeout(() => { void readState(true, true) }, 300))
+        timers.push(setTimeout(() => { void readState(true, true) }, 900))
+      }
+      window.addEventListener('dsh-mcp-policy-changed', onPolicyChanged)
+      return () => {
+        window.removeEventListener('dsh-mcp-policy-changed', onPolicyChanged)
+        for (const timer of timers) clearTimeout(timer)
       }
     }, [readState])
 
@@ -2273,10 +1836,12 @@ export function createMcpManagerTab(
       actionInFlight.current = controller
       setSaving(true)
       setFormFailure(null)
+      setActionWarning(null)
       void (async (): Promise<void> => {
         try {
-          await runtime.saveServer(input, controller.signal)
+          const result = await runtime.saveServer(input, controller.signal)
           if (controller.signal.aborted) return
+          setActionWarning(result.warning?.message ?? null)
           setDraftDirty(false)
           setView({ kind: 'list' })
           setSelectedName(input.name)
@@ -2299,10 +1864,12 @@ export function createMcpManagerTab(
       actionInFlight.current = controller
       setActionBusy(true)
       setActionFailure(null)
+      setActionWarning(null)
       void (async (): Promise<void> => {
         try {
-          await runtime.toggleServer(server.name, enabled, controller.signal)
+          const result = await runtime.toggleServer(server.name, enabled, controller.signal)
           if (controller.signal.aborted) return
+          setActionWarning(result.warning?.message ?? null)
           await readState(true)
         } catch (error) {
           if (controller.signal.aborted || isAbortError(error)) return
@@ -2328,10 +1895,13 @@ export function createMcpManagerTab(
       actionInFlight.current = controller
       setActionBusy(true)
       setActionFailure(null)
+      setActionWarning(null)
       void (async (): Promise<void> => {
         try {
-          await runtime.removeServer(server.name, controller.signal)
+          const result = await runtime.removeServer(server.name, controller.signal)
           if (controller.signal.aborted) return
+          setActionWarning(result.warning?.message ?? null)
+          setAuthLink(null)
           setSelectedName(null)
           await readState(true)
         } catch (error) {
@@ -2353,6 +1923,7 @@ export function createMcpManagerTab(
       actionInFlight.current = controller
       setActionBusy(true)
       setActionFailure(null)
+      setActionWarning(null)
       void (async (): Promise<void> => {
         try {
           const next = await runtime.reconnect(server.name, controller.signal)
@@ -2442,13 +2013,15 @@ export function createMcpManagerTab(
       oauthInFlight.current = controller
       setOauthBusy(true)
       setActionFailure(null)
+      setActionWarning(null)
       void (async (): Promise<void> => {
         try {
           const start = await runtime.oauthStart(server.name, controller.signal)
           if (controller.signal.aborted) return
-          if (typeof window !== 'undefined') {
-            window.open(start.authorizationUrl, '_blank', 'noopener,noreferrer')
-          }
+          // One window, opened by the human clicking the link in the banner.
+          // The Host used to open a second one, and an async window.open here
+          // would be blocked by the browser anyway.
+          setAuthLink({ name: server.name, url: start.authorizationUrl })
           for (;;) {
             if (controller.signal.aborted) return
             await new Promise<void>((resolve) => {
@@ -2464,18 +2037,53 @@ export function createMcpManagerTab(
             if (poll.status === 'pending') continue
             if (poll.status === 'error') {
               setActionFailure(poll.message ?? 'OAuth 失败')
+              setAuthLink(null)
               break
             }
+            setAuthLink(null)
             await readState(true)
             break
           }
         } catch (error) {
           if (controller.signal.aborted || isAbortError(error)) return
           setActionFailure(errorText(error))
+          setAuthLink(null)
         } finally {
           if (oauthInFlight.current === controller) {
             oauthInFlight.current = null
             setOauthBusy(false)
+          }
+        }
+      })()
+    }
+
+    /** Replace an expired token with the stored refresh token. */
+    function refreshOAuth(): void {
+      const server = state?.servers.find(item => item.name === selectedName)
+      if (server === undefined || refreshBusy) return
+      const controller = new AbortController()
+      oauthInFlight.current?.abort()
+      oauthInFlight.current = controller
+      setRefreshBusy(true)
+      setActionFailure(null)
+      setActionWarning(null)
+      void (async (): Promise<void> => {
+        try {
+          const next = await runtime.oauthRefresh(server.name, controller.signal)
+          if (controller.signal.aborted) return
+          hasData.current = true
+          setState(next)
+          setFailure(null)
+          setStaleFailure(null)
+          setAuthLink(null)
+          setUpdatedAt(next.updatedAt || new Date().toISOString())
+        } catch (error) {
+          if (controller.signal.aborted || isAbortError(error)) return
+          setActionFailure(errorText(error))
+        } finally {
+          if (oauthInFlight.current === controller) {
+            oauthInFlight.current = null
+            setRefreshBusy(false)
           }
         }
       })()
@@ -2488,10 +2096,12 @@ export function createMcpManagerTab(
       actionInFlight.current = controller
       setSaving(true)
       setFormFailure(null)
+      setActionWarning(null)
       void (async (): Promise<void> => {
         try {
-          await runtime.importText(importText, controller.signal)
+          const result = await runtime.importText(importText, controller.signal)
           if (controller.signal.aborted) return
+          setActionWarning(result.warning?.message ?? null)
           setImportText('')
           setView({ kind: 'list' })
           await readState(true)
@@ -2651,8 +2261,11 @@ export function createMcpManagerTab(
       updatedAt,
       staleFailure,
       actionFailure,
+      actionWarning,
       actionBusy,
       oauthBusy,
+      refreshBusy,
+      authUrl: authLink !== null && authLink.name === selectedName ? authLink.url : null,
       permBusy,
       adoptNotice,
       onSearch: setSearch,
@@ -2684,289 +2297,10 @@ export function createMcpManagerTab(
       },
       onDelete: removeSelected,
       onLogin: startLogin,
+      onRefreshToken: refreshOAuth,
       onBack: () => { setSelectedName(null) },
     })
   }
 
   return McpManagerTab
 }
-
-/**
- * Component-local stylesheet; every color is a Harness theme token.
- *
- * Visual rules match session-map / agent-instructions: 0.5px hairlines for
- * internal dividers, 1px card outlines, brand color only for selection.
- */
-export const MCP_MANAGER_CSS = `
-.mcp-page { box-sizing: border-box; height: 100%; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 1.55; font-family: inherit; }
-.mcp-page * { box-sizing: border-box; }
-.mcp-shell { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; padding: 0 0 16px; }
-.mcp-header { display: flex; flex-direction: column; gap: 12px; padding: 18px 24px 14px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); }
-.mcp-head { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.mcp-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.4; }
-.mcp-desc { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12.5px; }
-.mcp-toolbar, .mcp-toolbarRow, .mcp-detailActions, .mcp-emptyActions, .mcp-statusActions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mcp-toolbarRow { gap: 10px; }
-.mcp-btn { flex: none; height: 32px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
-.mcp-btn:hover:not(:disabled) { border-color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); }
-.mcp-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
-.mcp-btn:disabled { cursor: default; opacity: 0.5; }
-/*
- * Filled primary: brand fill + bg-base text (brand is light on dark themes).
- * Re-assert background/color on hover — the generic .mcp-btn:hover otherwise
- * paints bg-layer-2 and leaves bg-base text, which vanishes on dark themes.
- */
-.mcp-btn--primary,
-.mcp-btn--primary:hover:not(:disabled),
-.mcp-btn--primary:focus-visible {
-  border-color: var(--dsw-alias-brand-primary);
-  background: var(--dsw-alias-brand-primary);
-  color: var(--dsw-alias-bg-base);
-}
-.mcp-btn--primary:hover:not(:disabled) { filter: brightness(1.08); }
-.mcp-btn--danger { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, var(--dsw-alias-border-l2)); }
-.mcp-btn--auth { border: none; background: #b45309; color: #fff; }
-.mcp-btn--auth:hover:not(:disabled) { filter: brightness(1.05); }
-.mcp-updated { color: var(--dsw-alias-label-secondary); font-size: 11px; white-space: nowrap; }
-.mcp-search { flex: 1 1 180px; min-width: 140px; height: 34px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12.5px; }
-.mcp-search:focus-visible { outline: none; border-color: var(--dsw-alias-brand-primary); }
-.mcp-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.mcp-chip { height: 28px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; }
-.mcp-chip[data-active="true"] { border-color: transparent; background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent); color: var(--dsw-alias-brand-primary); font-weight: 600; }
-.mcp-split { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; border-top: 0.5px solid var(--dsw-alias-border-l2); }
-.mcp-master { display: flex; flex-direction: column; gap: 10px; width: min(420px, 42%); flex-shrink: 0; padding: 14px; overflow: auto; border-right: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2); }
-/*
- * List controls live above the rows they act on: create/import/export, then
- * search + refresh, then the filter chips. Slightly tighter than the shared
- * .mcp-btn size so three actions plus a timestamp fit a 420px column.
- */
-.mcp-masterTools { display: flex; flex-direction: column; gap: 9px; padding: 0 0 11px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
-.mcp-masterTools .mcp-toolbar { gap: 7px; }
-.mcp-masterTools .mcp-toolbarRow { gap: 7px; flex-wrap: nowrap; }
-.mcp-masterTools .mcp-btn { height: 30px; padding: 0 10px; }
-.mcp-masterTools .mcp-btn--primary { padding: 0 11px; }
-.mcp-masterTools .mcp-search { height: 32px; padding: 0 11px; }
-.mcp-masterTools .mcp-chips { gap: 6px; }
-.mcp-masterTools .mcp-chip { height: 26px; padding: 0 9px; font-size: 11.5px; }
-.mcp-masterTools .mcp-updated { margin: 0 0 0 auto; }
-/*
- * The page fills the window from its own top edge (measured in ListPage), so
- * this pane is the one scroll region of the right column: the head, the field
- * cards and the tool list travel together, and the tool list is never a window
- * of its own height. The extra bottom padding keeps the last row off the pane's
- * edge once it is scrolled to the end.
- */
-.mcp-detailPane { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 18px 22px 26px; background: var(--dsw-alias-bg-layer-1); }
-.mcp-row { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.mcp-row:hover { border-color: var(--dsw-alias-label-secondary); }
-.mcp-row[data-active="true"] { border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 1px var(--dsw-alias-brand-primary); }
-.mcp-row--off { opacity: 0.72; }
-.mcp-rowTop { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.mcp-rowId { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.mcp-rowName { font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mcp-rowMeta { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
-.mcp-dot { width: 8px; height: 8px; border-radius: 999px; flex: none; background: var(--dsw-alias-label-secondary); }
-.mcp-dot--lg { width: 10px; height: 10px; }
-.mcp-dot[data-state="online"] { background: var(--dsw-alias-state-success-primary); }
-.mcp-dot[data-state="auth"] { background: var(--dsw-alias-state-warn-primary); }
-.mcp-dot[data-state="idle"] { background: var(--dsw-alias-label-secondary); }
-.mcp-dot[data-state="down"] { background: var(--dsw-alias-state-error-primary); }
-.mcp-dot[data-state="off"] { background: var(--dsw-alias-border-l2); }
-.mcp-badge { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 650; }
-.mcp-badge--stdio { background: color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent); color: var(--dsw-alias-brand-primary); }
-.mcp-badge--http { background: color-mix(in srgb, #c2410c 14%, transparent); color: #c2410c; }
-.mcp-switch { width: 36px; height: 20px; border: none; border-radius: 999px; padding: 2px; background: var(--dsw-alias-border-l2); cursor: pointer; position: relative; flex: none; }
-.mcp-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 999px; background: #fff; transition: transform 120ms ease; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
-.mcp-switch[data-on="true"] { background: var(--dsw-alias-state-success-primary); }
-.mcp-switch[data-on="true"]::after { transform: translateX(16px); }
-.mcp-switch:disabled { opacity: 0.5; cursor: default; }
-/*
- * The detail column is one tall block: nothing inside it shrinks to fit the
- * pane, so the pane scrolls and the tool list keeps its full height. A flex
- * child with a zero min-height ancestor would be squeezed into a window again,
- * which is why this chain carries flex-shrink: 0 at every level.
- */
-.mcp-detail { display: flex; flex-direction: column; flex: 0 0 auto; gap: 14px; }
-.mcp-detailEmpty, .mcp-noMatch, .mcp-loading { color: var(--dsw-alias-label-secondary); font-size: 12.5px; padding: 20px 4px; }
-.mcp-detailHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
-.mcp-detailTitle { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.mcp-detailNameRow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.mcp-detailName { margin: 0; font-size: 18px; font-weight: 700; }
-.mcp-detailSub { color: var(--dsw-alias-label-secondary); font-size: 12.5px; overflow-wrap: anywhere; }
-.mcp-statusPill { padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); }
-.mcp-statusPill[data-state="online"] { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 16%, transparent); color: var(--dsw-alias-state-success-primary); }
-.mcp-statusPill[data-state="auth"] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent); color: var(--dsw-alias-state-warn-primary); }
-.mcp-statusPill[data-state="down"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent); color: var(--dsw-alias-state-error-primary); }
-.mcp-authBanner { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, var(--dsw-alias-border-l2)); border-radius: 12px; background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent); }
-.mcp-authText { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.mcp-authTitle { font-weight: 700; color: var(--dsw-alias-state-warn-primary); }
-.mcp-authBody { font-size: 12px; color: var(--dsw-alias-state-warn-primary); }
-.mcp-fields, .mcp-toolList { display: flex; flex-direction: column; flex: 0 0 auto; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; overflow: hidden; background: var(--dsw-alias-bg-layer-1); }
-.mcp-field { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 11px 14px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
-.mcp-field--soft { background: var(--dsw-alias-bg-layer-2); }
-.mcp-field--last, .mcp-tool:last-child { border-bottom: 0; }
-.mcp-fieldLabel { flex: none; font-size: 12px; font-weight: 650; color: var(--dsw-alias-label-secondary); }
-.mcp-fieldValue { text-align: right; font-size: 13px; overflow-wrap: anywhere; }
-.mcp-tools { display: flex; flex-direction: column; flex-shrink: 0; gap: 8px; }
-.mcp-toolsHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.mcp-toolsTitle { font-size: 13.5px; font-weight: 700; }
-.mcp-toolsHint { color: var(--dsw-alias-label-secondary); font-size: 12px; }
-.mcp-toolSearch { width: 100%; height: 34px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12.5px; }
-.mcp-toolSearch:focus-visible { outline: none; border-color: var(--dsw-alias-brand-primary); }
-.mcp-toolsNoMatch { padding: 18px 14px; border: 0.5px dashed var(--dsw-alias-border-l2); border-radius: 12px; color: var(--dsw-alias-label-secondary); font-size: 12.5px; text-align: center; background: var(--dsw-alias-bg-layer-2); }
-.mcp-tool { display: flex; flex-direction: column; gap: 4px; padding: 11px 14px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
-.mcp-tool--soft { background: var(--dsw-alias-bg-layer-2); }
-.mcp-tool:last-child { border-bottom: none; }
-.mcp-toolName { font-size: 13px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-/* The name and its permission control share one line, so a long tool name
- * wraps under the control instead of pushing it away. */
-.mcp-toolTop { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.mcp-toolTop .mcp-toolName { min-width: 0; overflow-wrap: anywhere; }
-/* Three answers, one control. Deliberately not a switch: "ask" is a different
- * kind of answer (it runs, but only after a human agrees), not a degree of on. */
-.mcp-perm { display: flex; align-items: center; gap: 2px; flex: none; padding: 2px; background: var(--dsw-alias-bg-base); border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; }
-.mcp-permSeg { padding: 0 9px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11.5px; white-space: nowrap; cursor: pointer; }
-.mcp-permSeg:disabled { cursor: default; opacity: 0.5; }
-.mcp-permSeg:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
-.mcp-permSeg[data-active="true"] { font-weight: 600; }
-.mcp-permSeg[data-active="true"][data-permission="allow"] { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 16%, transparent); color: var(--dsw-alias-state-success-primary); }
-.mcp-permSeg[data-active="true"][data-permission="ask"] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 18%, transparent); color: var(--dsw-alias-state-warn-primary); }
-.mcp-permSeg[data-active="true"][data-permission="deny"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent); color: var(--dsw-alias-state-error-primary); }
-.mcp-toolsBulk { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.mcp-bulk { padding: 0 10px; height: 26px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); font: inherit; font-size: 11.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
-.mcp-bulk:hover:not(:disabled) { border-color: var(--dsw-alias-label-secondary); }
-.mcp-bulk:disabled { opacity: 0.5; cursor: default; }
-.mcp-bulk--allow { color: var(--dsw-alias-state-success-primary); }
-.mcp-bulk--ask { color: var(--dsw-alias-state-warn-primary); }
-.mcp-bulk--deny { color: var(--dsw-alias-state-error-primary); }
-.mcp-default { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); }
-.mcp-defaultText { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.mcp-defaultTitle { font-size: 13px; font-weight: 600; }
-.mcp-defaultBody { font-size: 12px; color: var(--dsw-alias-label-secondary); }
-.mcp-defaultPill { flex: none; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); }
-.mcp-defaultPill[data-fallback="deny"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent); color: var(--dsw-alias-state-error-primary); }
-.mcp-defaultPill[data-fallback="ask"] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 18%, transparent); color: var(--dsw-alias-state-warn-primary); }
-.mcp-defaultPill[data-fallback="allow"] { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 16%, transparent); color: var(--dsw-alias-state-success-primary); }
-.mcp-toolDesc { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.45; }
-.mcp-toolParams { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.mcp-toolParamsSummary { min-width: 0; color: var(--dsw-alias-label-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
-.mcp-toolParamsToggle { flex: none; padding: 0; border: 0; background: none; color: var(--dsw-alias-brand-primary); font: inherit; font-size: 11.5px; cursor: pointer; white-space: nowrap; }
-.mcp-toolParamsToggle:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; border-radius: 4px; }
-.mcp-toolSchema { margin: 2px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; line-height: 1.45; overflow: auto; max-height: 220px; white-space: pre; }
-.mcp-toolsEmpty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 28px 16px; border: 0.5px dashed var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); text-align: center; }
-.mcp-toolsEmptyTitle { font-weight: 700; }
-.mcp-toolsEmptyBody { color: var(--dsw-alias-label-secondary); font-size: 12px; }
-.mcp-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 32px 20px; }
-.mcp-emptyCard { display: flex; flex-direction: column; align-items: center; gap: 12px; width: min(520px, 100%); padding: 32px 24px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 16px; background: var(--dsw-alias-bg-layer-1); text-align: center; }
-.mcp-emptyIcon { display: flex; align-items: center; justify-content: center; width: 52px; height: 52px; border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent); color: var(--dsw-alias-brand-primary); font-weight: 700; }
-.mcp-emptyTitle { font-size: 16px; font-weight: 700; }
-.mcp-emptyBody { color: var(--dsw-alias-label-secondary); font-size: 12.5px; line-height: 1.55; }
-.mcp-status { display: flex; flex-direction: column; gap: 4px; margin: 0 24px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); font-size: 12px; }
-.mcp-statusTitle { font-weight: 500; }
-.mcp-status--warn { border-color: var(--dsw-alias-state-warn-primary); }
-.mcp-status--warn .mcp-statusTitle { color: var(--dsw-alias-state-warn-primary); }
-.mcp-status--error { border-color: var(--dsw-alias-state-error-primary); }
-.mcp-status--error .mcp-statusTitle { color: var(--dsw-alias-state-error-primary); }
-.mcp-statusPath { color: var(--dsw-alias-label-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
-.mcp-page--form, .mcp-page--diag { padding: 20px 24px 28px; display: flex; flex-direction: column; gap: 14px; min-height: 100%; }
-.mcp-formHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.mcp-formBody { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
-.mcp-formCard { display: flex; flex-direction: column; gap: 14px; flex: 1 1 420px; max-width: 720px; padding: 18px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
-.mcp-formSide { display: flex; flex-direction: column; gap: 12px; width: min(320px, 100%); flex: 0 1 320px; }
-.mcp-label { display: flex; flex-direction: column; gap: 7px; font-size: 12px; font-weight: 700; color: var(--dsw-alias-label-secondary); }
-.mcp-hint { font-weight: 400; color: var(--dsw-alias-label-secondary); font-size: 11.5px; }
-.mcp-input, .mcp-textarea { width: 100%; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; font-weight: 500; }
-.mcp-input { height: 38px; padding: 0 12px; }
-.mcp-textarea { min-height: 88px; padding: 10px 12px; resize: vertical; line-height: 1.5; }
-.mcp-textarea--import { min-height: 320px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
-.mcp-input:focus-visible, .mcp-textarea:focus-visible { outline: none; border-color: var(--dsw-alias-brand-primary); }
-.mcp-seg { display: flex; gap: 8px; }
-.mcp-segBtn { height: 34px; padding: 0 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12.5px; cursor: pointer; }
-.mcp-segBtn[data-active="true"],
-.mcp-segBtn[data-active="true"]:hover {
-  border-color: transparent;
-  background: var(--dsw-alias-brand-primary);
-  color: var(--dsw-alias-bg-base);
-  font-weight: 700;
-}
-.mcp-advanced { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); }
-.mcp-advancedTitle { font-size: 13px; font-weight: 700; color: var(--dsw-alias-label-primary); }
-.mcp-advancedRow { display: flex; gap: 12px; flex-wrap: wrap; }
-.mcp-advancedRow > * { flex: 1 1 140px; }
-.mcp-reconnectRow { display: flex; align-items: center; justify-content: space-between; height: 38px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font-weight: 500; }
-.mcp-check { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; color: var(--dsw-alias-label-primary); }
-.mcp-previewCard, .mcp-noteCard { display: flex; flex-direction: column; gap: 8px; padding: 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
-.mcp-previewTitle, .mcp-noteTitle { font-size: 13px; font-weight: 700; }
-.mcp-noteBody { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; }
-.mcp-previewCode { margin: 0; padding: 12px; border-radius: 8px; background: #0f172a; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow: auto; }
-.mcp-crumb { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.mcp-back { min-height: 26px; padding: 3px 0; border: 0; background: none; color: var(--dsw-alias-brand-primary); font: inherit; font-size: 13px; cursor: pointer; }
-.mcp-back:hover { text-decoration: underline; text-underline-offset: 2px; }
-.mcp-back:hover { text-decoration: underline; text-underline-offset: 2px; }
-.mcp-crumbSep { color: var(--dsw-alias-label-secondary); }
-.mcp-diagBody { display: flex; gap: 14px; align-items: stretch; min-height: 0; flex: 1; flex-wrap: wrap; }
-.mcp-diagMain { flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; }
-.mcp-diagSide { width: min(300px, 100%); flex: 0 1 300px; display: flex; flex-direction: column; gap: 12px; }
-.mcp-log { display: flex; flex-direction: column; flex: 1; min-height: 360px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; overflow: hidden; background: #0f172a; }
-.mcp-logHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid #1e293b; background: #111827; color: #94a3b8; font-size: 12px; font-weight: 650; }
-.mcp-logBody, .mcp-exportBody { flex: 1; margin: 0; padding: 12px 14px; overflow: auto; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
-.mcp-exportBody { min-height: 360px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
-.mcp-unmanaged { display: flex; flex-direction: column; gap: 10px; margin: 12px 24px 0; padding: 14px; border: 1px dashed color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-border-l2)); border-radius: 12px; background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 9%, transparent); }
-.mcp-unHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.mcp-unTitle { font-weight: 700; color: var(--dsw-alias-state-warn-primary); font-size: 13px; }
-.mcp-unBody { color: var(--dsw-alias-label-secondary); font-size: 11.5px; line-height: 1.5; }
-.mcp-unCount { flex: none; height: 24px; line-height: 24px; padding: 0 10px; border-radius: 999px; font-size: 11px; font-weight: 650; color: var(--dsw-alias-state-warn-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent); }
-.mcp-unRow { display: flex; flex-direction: column; gap: 3px; padding: 9px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); }
-.mcp-unRowTop { display: flex; align-items: center; gap: 8px; }
-.mcp-unName { font-size: 13px; font-weight: 650; }
-.mcp-unId { flex: 1 1 auto; min-width: 0; text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--dsw-alias-label-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mcp-unConflict { color: var(--dsw-alias-state-warn-primary); font-size: 11px; line-height: 1.45; }
-.mcp-unActions { display: flex; justify-content: flex-end; }
-.mcp-adpt { display: flex; flex-direction: column; gap: 12px; margin: 12px 24px 0; padding: 16px 14px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-border-l2)); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
-.mcp-adptCrumb { font-size: 11px; font-weight: 650; color: var(--dsw-alias-state-warn-primary); }
-.mcp-adptTitle { font-size: 15px; font-weight: 700; }
-.mcp-adptBody { font-size: 11.5px; line-height: 1.55; color: var(--dsw-alias-label-secondary); }
-.mcp-adptEntry { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); }
-.mcp-adptEntryTop { display: flex; align-items: center; gap: 8px; }
-.mcp-adptEntryName { font-size: 13px; font-weight: 650; }
-.mcp-adptEntryId { flex: 1 1 auto; min-width: 0; text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--dsw-alias-label-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mcp-adptEndpoint { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--dsw-alias-label-secondary); line-height: 1.5; overflow-wrap: anywhere; }
-.mcp-adptPath { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
-.mcp-adptPathFile { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
-.mcp-adptActions { display: flex; justify-content: flex-end; gap: 8px; }
-.mcp-stripOk { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, var(--dsw-alias-border-l2)); border-radius: 10px; background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); font-size: 12.5px; line-height: 1.45; }
-/* 窄档：一屏一栏。列表让位给详情，详情顶部有返回；页面跟着会话列滚动，不再自己占满一屏。 */
-.mcp-page--push { height: auto; }
-.mcp-page--push .mcp-shell { height: auto; }
-.mcp-split--push { flex-direction: column; overflow: visible; }
-.mcp-split--push .mcp-master {
-  width: 100%;
-  max-height: none;
-  overflow: visible;
-  border-right: 0;
-  border-bottom: 0;
-  background: var(--dsw-alias-bg-layer-1);
-}
-.mcp-split--push .mcp-detailPane { flex: 0 0 auto; overflow: visible; padding: 12px 16px calc(20px + env(safe-area-inset-bottom)); }
-.mcp-detailCrumb { display: flex; align-items: center; gap: 8px; padding-bottom: 4px; }
-.mcp-page--push .mcp-header { padding: 14px 16px 12px; }
-.mcp-page--push .mcp-status { margin: 0 16px; }
-.mcp-page--push .mcp-unmanaged { margin: 12px 16px 0; }
-
-/* 触屏：按钮与分段控件抬到 32px 以上，输入框用 16px 字号（低于它 iOS 聚焦时会放大整页），工具名与权限控件换行显示。 */
-@media (hover: none), (pointer: coarse) {
-  .mcp-btn { height: 36px; }
-  .mcp-chip, .mcp-masterTools .mcp-chip { height: 32px; padding: 0 11px; }
-  .mcp-row { padding: 14px; }
-  .mcp-search, .mcp-masterTools .mcp-search { height: 36px; font-size: 16px; }
-  .mcp-input, .mcp-textarea, .mcp-toolSearch { font-size: 16px; }
-  .mcp-input { height: 36px; }
-  .mcp-permSeg { height: 32px; padding: 0 10px; }
-  .mcp-bulk { height: 32px; }
-  .mcp-toolTop { flex-wrap: wrap; }
-  .mcp-field { flex-direction: column; align-items: flex-start; gap: 2px; }
-  .mcp-fieldValue { text-align: left; }
-  .mcp-back, .mcp-linkBtn { min-height: 32px; }
-  .mcp-toolParamsToggle { min-height: 28px; }
-}
-`

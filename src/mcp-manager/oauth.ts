@@ -12,7 +12,7 @@
  * @module dsh-session-map/mcp-manager/oauth
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { dirname } from 'node:path'
 
@@ -58,7 +58,10 @@ export interface OAuthServerRecord {
   readonly tokenEndpoint: string
   readonly tokenType?: string
   readonly accessToken: string
+  readonly refreshToken?: string
   readonly expiresIn?: number
+  /** Epoch ms when the access token stops being valid, when the AS said so. */
+  readonly expiresAt?: number
   readonly obtainedAt: number
 }
 
@@ -342,8 +345,11 @@ export async function saveStore(file: string, store: OAuthStore): Promise<void> 
       servers: store.servers ?? {},
       clients: store.clients ?? {},
     }, null, 2)}\n`,
-    'utf8',
+    // The store holds access and refresh tokens; keep it private to this user.
+    { encoding: 'utf8', mode: 0o600 },
   )
+  // `mode` only applies when the file is created; fix an older copy too.
+  await chmod(file, 0o600).catch(() => undefined)
 }
 
 /** Whether a value is a plain object record. */
@@ -563,6 +569,46 @@ export async function exchangeCode(
   const tokens: unknown = await response.json()
   if (!isRecord(tokens) || typeof tokens.access_token !== 'string') {
     throw new Error('令牌响应里没有 access_token')
+  }
+  return tokens as OAuthTokens
+}
+
+/**
+ * Exchange a refresh token for a new access token.
+ *
+ * @param metadata - authorization-server metadata.
+ * @param clientId - OAuth client id.
+ * @param refreshToken - stored refresh token.
+ * @param resource - optional resource indicator (RFC 8707).
+ * @param fetchImpl - fetch implementation.
+ */
+export async function refreshTokens(
+  metadata: OAuthMetadata,
+  clientId: string,
+  refreshToken: string,
+  resource: string | undefined,
+  fetchImpl: FetchLike = fetch,
+): Promise<OAuthTokens> {
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: refreshToken,
+    client_id: clientId,
+  })
+  if (typeof resource === 'string' && resource !== '') body.set('resource', resource)
+  const response = await fetchImpl(metadata.token_endpoint, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      accept: 'application/json',
+    },
+    body: body.toString(),
+  })
+  if (response === undefined || response === null || response.ok !== true) {
+    throw new Error(`刷新令牌失败（HTTP ${String(response?.status ?? '?')}）`)
+  }
+  const tokens: unknown = await response.json()
+  if (!isRecord(tokens) || typeof tokens.access_token !== 'string') {
+    throw new Error('刷新令牌响应里没有 access_token')
   }
   return tokens as OAuthTokens
 }

@@ -208,6 +208,8 @@ const SERVER: McpServerView = {
   tools: 2,
   live: true,
   oauth: false,
+  oauthRefreshable: false,
+  expressionCount: 0,
   command: 'npx',
   args: ['-y', 'demo-mcp'],
   env: {},
@@ -224,6 +226,7 @@ const MCP_STATE: McpManagerState = {
   updatedAt: '2026-11-29T05:00:00.000Z',
   servers: [SERVER],
   unmanaged: [],
+  gate: { active: true },
 }
 
 /** MCP 列表页。 */
@@ -238,8 +241,11 @@ function renderMcp(width: number): string {
     updatedAt: MCP_STATE.updatedAt,
     staleFailure: null,
     actionFailure: null,
+    actionWarning: null,
     actionBusy: false,
     oauthBusy: false,
+    refreshBusy: false,
+    authUrl: null,
     adoptNotice: null,
     onSearch: noop,
     onFilter: noop,
@@ -254,6 +260,7 @@ function renderMcp(width: number): string {
     onDiagnose: noop,
     onDelete: noop,
     onLogin: noop,
+    onRefreshToken: noop,
     onReconnect: noop,
     onBack: noop,
     permBusy: false,

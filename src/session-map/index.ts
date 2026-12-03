@@ -33,6 +33,7 @@ import { installForkRecorder } from './fork-recorder'
 import { createFlag } from './flags'
 import { createAgentInstructionsRuntime, createAgentInstructionsTab } from '../agent-instructions/client'
 import { createMcpManagerRuntime, createMcpManagerTab } from '../mcp-manager/client'
+import { installMcpApprovalClient } from '../mcp-manager/approval-overlay'
 import { installBtw } from '../btw'
 import { createGitWorkspaceRuntime, createGitWorkspaceSettings } from '../git-workspace/client'
 import { installGitRightbarPage, installGitWindowPanel } from '../git-workspace/window'
@@ -150,6 +151,10 @@ export function apply(ctx: Context): void {
     document.head.appendChild(element)
     return () => { element.remove() }
   }, 'session-views: stylesheet')
+
+  // Custom approval card for MCP tool calls: a composer takeover that publishes
+  // the Host's pending queue as a Session pending interaction.
+  installMcpApprovalClient(ctx)
 
   // Toolbar preferences live on the plugin run, not on one mounted View:
   // switching Session unmounts and remounts this View.

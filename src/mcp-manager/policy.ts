@@ -46,6 +46,26 @@ export interface PolicyFile {
 /** Empty policy: no server is gated, every MCP tool stays as it was. */
 export const EMPTY_POLICY: PolicyFile = { version: POLICY_VERSION, servers: {} }
 
+/**
+ * Serialises the policy file's read-modify-write.
+ *
+ * Two permission clicks (or two browser windows) used to read the same
+ * document and write back over each other, so the second answer silently won
+ * and the first one vanished. One queue per process is enough: the file is
+ * small and every mutation is a single request.
+ */
+let POLICY_QUEUE: Promise<unknown> = Promise.resolve()
+
+/**
+ * Run one policy transaction after every earlier one has settled.
+ * @param run - the read-modify-write body.
+ */
+function serialise<T>(run: () => Promise<T>): Promise<T> {
+  const next = POLICY_QUEUE.then(run, run)
+  POLICY_QUEUE = next.then(() => undefined, () => undefined)
+  return next
+}
+
 /** Whether a value is one of the three permissions. */
 export function isPermission(value: unknown): value is ToolPermission {
   return value === 'allow' || value === 'ask' || value === 'deny'
@@ -121,17 +141,44 @@ export async function updateServerPolicy(
   server: string,
   mutate: (current: ServerPolicy) => ServerPolicy,
 ): Promise<PolicyFile> {
-  const current = await readPolicy(profileDir)
-  // A server that had no policy starts open: touching one tool must never
-  // silently hide the other twenty-nine. Locking a server down is an explicit
-  // "全部禁止", which writes the deny fallback and clears this default.
-  const previous = current.servers[server] ?? { fallback: 'allow' as const, tools: {} }
-  const next: PolicyFile = {
-    version: POLICY_VERSION,
-    servers: { ...current.servers, [server]: mutate(previous) },
-  }
-  await writePolicy(profileDir, next)
-  return next
+  return serialise(async () => {
+    const current = await readPolicy(profileDir)
+    // A server that had no policy starts open: touching one tool must never
+    // silently hide the other twenty-nine. Locking a server down is an explicit
+    // "全部禁止", which writes the deny fallback and clears this default.
+    const previous = current.servers[server] ?? { fallback: 'allow' as const, tools: {} }
+    const next: PolicyFile = {
+      version: POLICY_VERSION,
+      servers: { ...current.servers, [server]: mutate(previous) },
+    }
+    await writePolicy(profileDir, next)
+    return next
+  })
+}
+
+/**
+ * Drop one server's policy when the server itself is removed.
+ *
+ * Without this, recreating a server with the same name silently inherits the
+ * old answers, including a deny fallback that hides every tool.
+ *
+ * @param profileDir - profile directory.
+ * @param server - serverName being removed.
+ * @returns the document left on disk.
+ */
+export async function removeServerPolicy(
+  profileDir: string,
+  server: string,
+): Promise<PolicyFile> {
+  return serialise(async () => {
+    const current = await readPolicy(profileDir)
+    if (current.servers[server] === undefined) return current
+    const servers = { ...current.servers }
+    delete servers[server]
+    const next: PolicyFile = { version: POLICY_VERSION, servers }
+    await writePolicy(profileDir, next)
+    return next
+  })
 }
 
 /**
