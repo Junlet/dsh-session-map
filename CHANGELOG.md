@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.11.2] — 2026-12-03
+
+### 修复
+
+- **审批卡宽度对齐输入框**：卡片此前 `width:100%` 铺满会话区域，窄屏桌面下显得过宽。现在按 `--dsh-composer-card-max-width` 限宽并居中，左右留出边距，与 DSH 原生输入框和审批卡同宽。
+
 ## [0.11.1] — 2026-12-03
 
 ### 修复
