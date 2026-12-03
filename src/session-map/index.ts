@@ -33,7 +33,7 @@ import { installForkRecorder } from './fork-recorder'
 import { createFlag } from './flags'
 import { createAgentInstructionsRuntime, createAgentInstructionsTab } from '../agent-instructions/client'
 import { createMcpManagerRuntime, createMcpManagerTab } from '../mcp-manager/client'
-import { MCP_APPROVAL_CSS, McpApprovalOverlay } from '../mcp-manager/approval-overlay'
+import { installMcpApprovalClient } from '../mcp-manager/approval-overlay'
 import { installBtw } from '../btw'
 import { createGitWorkspaceRuntime, createGitWorkspaceSettings } from '../git-workspace/client'
 import { installGitRightbarPage, installGitWindowPanel } from '../git-workspace/window'
@@ -152,20 +152,9 @@ export function apply(ctx: Context): void {
     return () => { element.remove() }
   }, 'session-views: stylesheet')
 
-  // Custom approval card for MCP tool calls. The Host's permission gate holds
-  // the tool call while this overlay polls the pending queue, so the card is a
-  // shell-level surface rather than a Conversation tab: it must appear even
-  // when the MCP page is not open.
-  ctx.effect(() => {
-    const element = document.createElement('style')
-    element.textContent = MCP_APPROVAL_CSS
-    document.head.appendChild(element)
-    return () => { element.remove() }
-  }, 'mcp-approval: stylesheet')
-  ctx.effect(() => slots.inject('shell.overlay', () => slots.register(
-    { name: 'shell.overlay', id: 'mcp-approval' },
-    McpApprovalOverlay,
-  )), 'mcp-approval: shell overlay')
+  // Custom approval card for MCP tool calls: a composer takeover that publishes
+  // the Host's pending queue as a Session pending interaction.
+  installMcpApprovalClient(ctx)
 
   // Toolbar preferences live on the plugin run, not on one mounted View:
   // switching Session unmounts and remounts this View.

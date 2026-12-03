@@ -2,6 +2,14 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.11.1] — 2026-12-03
+
+### 修复
+
+- **审批卡改成输入框接管**：自定义弹窗不再注册到 `shell.overlay` 并盖一层全页蒙版，而是注册成 `conversation.composer` 链上的一项，只在会话底部替换输入框——和 DSH 原生审批卡的位置一致，对话内容始终可见。
+- **浅色主题下不再白字白底**：卡片此前混用了暗色兜底和主题 token，浅色主题下参数值几乎不可见。现在所有颜色都取自 DSH 主题 token，警告/错误/成功底色用 token 的 `color-mix` 生成，两种主题都正常。
+- 待审批队列改为发布成 Session pending interaction，由 composer 链选中本卡片；同一 Session 一次显示一张，多个 Session 各自显示自己的卡片。
+
 ## [0.11.0] — 2026-12-02
 
 ### 新增
