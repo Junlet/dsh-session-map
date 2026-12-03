@@ -121,6 +121,11 @@ export function McpApprovalComposer(props: { readonly matched: McpApprovalIntera
     setFailure(null)
     try {
       await interaction.answer(decision)
+      if (decision === 'always' && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('dsh-mcp-policy-changed', {
+          detail: { server: current.server, tool: current.tool },
+        }))
+      }
       setConfirming(false)
     } catch (error) {
       setFailure(error instanceof Error ? error.message : String(error))

@@ -25,6 +25,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { watch } from 'node:fs'
 import { POLICY_FILE_NAME, readPolicy, permissionOf, updateServerPolicy, type PolicyFile } from './policy'
 import { requestToolApproval } from './approval-broker'
+import { argumentKeys, createApprovalAudit, type AuditSessionLike, type McpApprovalAuditOutcome } from './approval-audit'
+import { notifyMcpToolAllowed } from './approval-notice'
 import type { McpGateHealth, ToolPermission } from './model'
 
 /** Structural face of the tool registry this gate needs. */
@@ -45,10 +47,17 @@ interface ToolsLike {
 /** One pending call as the policy seams see it. */
 interface ToolCallLike {
   readonly name: string
+  readonly callId?: string
   readonly arguments?: unknown
   /** Session-backed agent identity, used to route the approval card. */
-  readonly agent?: { readonly id?: unknown }
-  /** Caller cancellation; an aborted call denies instead of leaving a card. */
+  readonly agent?: {
+    readonly id?: unknown
+    /** The call's session log, when the agent exposes one. */
+    readonly session?: AuditSessionLike
+    /** Queue model-facing context for a later pre-step. */
+    inject?(message: unknown): void
+  }
+  /** Caller cancellation; an aborted call cancels instead of leaving a card. */
   readonly signal?: AbortSignal
 }
 
@@ -197,6 +206,14 @@ function decisionFor(name: string): {
     return { server, tool, permission }
   }
   return undefined
+}
+
+/** Why the gate refused a call, in the vocabulary the tool pipeline routes. */
+function approvalDenial(
+  reason: string,
+  code: 'APPROVAL_REJECTED' | 'APPROVAL_CANCELLED' | 'APPROVAL_UNAVAILABLE',
+): { readonly kind: 'deny'; readonly reason: string; readonly info: { readonly name: string; readonly code: string } } {
+  return { kind: 'deny', reason, info: { name: 'ApprovalError', code } }
 }
 
 /**
@@ -393,33 +410,122 @@ function installGate(ctx: Context, profileDir: string): void {
         if (decision === undefined || decision.permission !== 'ask') return next()
         if (exec.signal?.aborted === true) return { kind: 'cancel' }
 
-        const outcome = await requestToolApproval({
+        const argKeys = argumentKeys(exec.arguments)
+        const audit = createApprovalAudit(exec.agent?.session, {
+          server: decision.server,
+          tool: decision.tool,
+          toolName: exec.name,
+          ...exec.callId === undefined ? {} : { callId: exec.callId },
+          argKeys,
+        })
+        const askedAt = new Date().toISOString()
+        let approvalId: string | undefined
+        const result = await requestToolApproval({
           sessionId: exec.agent?.id === undefined ? undefined : String(exec.agent.id),
           server: decision.server,
           tool: decision.tool,
           toolName: exec.name,
+          ...exec.callId === undefined ? {} : { callId: exec.callId },
+          argKeys,
           arguments: exec.arguments,
           signal: exec.signal,
+          onAsked: audit === undefined
+            ? undefined
+            : (view) => {
+                audit.asked(view.id, askedAt)
+                // Publish the id only after the append succeeds: a decided
+                // event without its asked pair is worse than no audit at all.
+                approvalId = view.id
+              },
         })
-        if (outcome === 'deny') {
-          return {
-            kind: 'deny',
-            reason: `已拒绝在 ${decision.server} 上执行 ${decision.tool}`,
+
+        /**
+         * Append the decided event. A failed append on a grant fails the call
+         * closed: a decision that cannot be logged must not authorize a tool.
+         */
+        const auditDecision = (outcome: McpApprovalAuditOutcome, policyWritten = false): string | undefined => {
+          if (audit === undefined || approvalId === undefined) return undefined
+          try {
+            audit.decided(approvalId, outcome, policyWritten, new Date().toISOString())
+            return undefined
+          } catch (error) {
+            return `审批结果记录失败：${error instanceof Error ? error.message : String(error)}`
           }
         }
-        if (outcome === 'always') {
+
+        if (result.kind === 'allow') {
+          const failure = auditDecision('allow')
+          if (failure !== undefined) return approvalDenial(failure, 'APPROVAL_UNAVAILABLE')
+          return next()
+        }
+
+        if (result.kind === 'always') {
+          let policyWritten = false
+          let policyAudited = false
           try {
             await updateServerPolicy(profileDir, decision.server, (current) => ({
               fallback: current.fallback,
               tools: { ...current.tools, [decision.tool]: 'allow' },
             }))
+            policyWritten = true
             await reloadGatePolicy(profileDir)
+            audit?.policyChanged({
+              from: 'ask',
+              to: 'allow',
+              ...approvalId === undefined ? {} : { approvalId },
+              at: new Date().toISOString(),
+            })
+            policyAudited = true
+            notifyMcpToolAllowed(exec.agent, decision.server, decision.tool)
           } catch {
             // The current call stays allowed even if persistence failed; a
             // write error must not turn an explicit allow into a denial.
           }
+          if (policyWritten && audit !== undefined && !policyAudited) {
+            // The permission changed, but the change itself could not be
+            // audited; refuse this call rather than leave a misleading trail.
+            auditDecision('unavailable', true)
+            return approvalDenial(
+              `权限已写入，但变更审计失败：${decision.server} 上的 ${decision.tool} 未被执行`,
+              'APPROVAL_UNAVAILABLE',
+            )
+          }
+          const failure = auditDecision('always', policyWritten)
+          if (failure !== undefined) return approvalDenial(failure, 'APPROVAL_UNAVAILABLE')
+          return next()
         }
-        return next()
+
+        if (result.kind === 'deny') {
+          auditDecision('deny')
+          return approvalDenial(
+            `用户拒绝了在 ${decision.server} 上执行 ${decision.tool}`,
+            'APPROVAL_REJECTED',
+          )
+        }
+
+        if (result.kind === 'cancelled') {
+          auditDecision('cancel')
+          return { kind: 'cancel' }
+        }
+
+        if (result.kind === 'timeout') {
+          auditDecision('timeout')
+          return approvalDenial(
+            `等待审批超时：${decision.server} 上的 ${decision.tool} 未被执行`,
+            'APPROVAL_UNAVAILABLE',
+          )
+        }
+
+        // result.kind === 'unavailable'
+        auditDecision('unavailable')
+        const why = result.reason === 'no-client'
+          ? '没有可用的审批界面（页面未连接或已关闭）'
+          : result.reason === 'no-session'
+            ? '这次调用没有可路由的会话'
+            : result.reason === 'audit'
+              ? '审批审计写入失败'
+              : '审批请求未能建立'
+        return approvalDenial(`${why}：${decision.server} 上的 ${decision.tool} 未被执行`, 'APPROVAL_UNAVAILABLE')
       },
     )
 

@@ -1692,6 +1692,25 @@ export function createMcpManagerTab(
       }
     }, [readState])
 
+    // The approval card writes mcp-tool-policy.json behind this view. Re-read
+    // quietly so the tool's row switches to 放行 without a manual refresh.
+    React.useEffect(() => {
+      const timers: Array<ReturnType<typeof setTimeout>> = []
+      const onPolicyChanged = (): void => {
+        // The answer route returns as soon as the broker settles; the gate
+        // writes the policy just after that. Re-read immediately and twice
+        // more so the row updates even when the write lands a tick later.
+        void readState(true, true)
+        timers.push(setTimeout(() => { void readState(true, true) }, 300))
+        timers.push(setTimeout(() => { void readState(true, true) }, 900))
+      }
+      window.addEventListener('dsh-mcp-policy-changed', onPolicyChanged)
+      return () => {
+        window.removeEventListener('dsh-mcp-policy-changed', onPolicyChanged)
+        for (const timer of timers) clearTimeout(timer)
+      }
+    }, [readState])
+
     /**
      * Write one answer, or one server's whole set, and adopt the state the
      * Host returns: the write and the gate's new view come back together, so a

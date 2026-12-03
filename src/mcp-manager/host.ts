@@ -83,7 +83,7 @@ import {
   type OAuthMetadata,
 } from './oauth'
 import { mcpGateHealth, reloadGatePolicy } from './gate'
-import { answerPendingApproval, clearPendingApprovals, listPendingApprovals } from './approval-broker'
+import { answerPendingApproval, clearPendingApprovals, listPendingApprovals, noteApprovalClientSeen } from './approval-broker'
 import {
   isPermission,
   readPolicy,
@@ -1899,6 +1899,7 @@ async function handleImport(
  * @param response - route response.
  */
 async function handleApprovals(url: URL, response: RouteResponse): Promise<void> {
+  noteApprovalClientSeen()
   const sessionId = nonEmptyString(url.searchParams.get('sessionId')) ?? undefined
   sendJson(response, 200, { ok: true, approvals: listPendingApprovals(sessionId) })
 }
@@ -1912,6 +1913,7 @@ async function handleApprovalAnswer(
   request: RouteRequest,
   response: RouteResponse,
 ): Promise<void> {
+  noteApprovalClientSeen()
   const body = await readBodyRecord(request)
   const id = requiredField(body, 'id')
   const decision = body.decision

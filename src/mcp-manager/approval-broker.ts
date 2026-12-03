@@ -7,9 +7,10 @@
  * instead: `tools/pre-execute` waits for one browser decision, and the browser
  * polls this queue through the manager's same-origin routes.
  *
- * A request that nobody answers settles as `'deny'` after
- * {@link MCP_APPROVAL_TIMEOUT_MS}. Aborting the tool call settles it the same
- * way, so a cancelled turn never leaves a ghost card behind.
+ * A request that nobody answers settles as a timeout after
+ * {@link MCP_APPROVAL_TIMEOUT_MS}; an aborted call settles as cancelled and a
+ * browser that never polls settles as unavailable after a short grace, so a
+ * closed page does not leave the tool waiting for minutes.
  *
  * @module dsh-session-map/mcp-manager/approval-broker
  */
@@ -21,8 +22,14 @@ import {
   type McpPendingApproval,
 } from './model'
 
-/** How long a pending approval waits for the browser before denying. */
+/** How long a pending approval waits for the browser before timing out. */
 export const MCP_APPROVAL_TIMEOUT_MS = 300_000
+
+/** How long a new request waits for the first browser poll before failing closed. */
+export const MCP_APPROVAL_CLIENT_GRACE_MS = 3_000
+
+/** A browser poll older than this counts as no attached approval UI. */
+export const MCP_APPROVAL_CLIENT_FRESH_MS = 5_000
 
 /** Argument rows the card shows before falling back to the raw block. */
 const MAX_FIELDS = 6
@@ -36,8 +43,20 @@ const MAX_RAW_CHARS = 4_000
 /** One pending request plus its settlement handle. */
 interface PendingEntry {
   readonly view: McpPendingApproval
-  settle(decision: McpApprovalDecision): void
+  settle(result: McpApprovalResult): void
 }
+
+/** Why a request ended without a grant or an explicit refusal. */
+export type McpApprovalStopReason = 'timeout' | 'cancelled' | 'no-session' | 'no-client' | 'audit'
+
+/** Closed outcome of one approval request. */
+export type McpApprovalResult =
+  | { readonly kind: 'allow' }
+  | { readonly kind: 'deny' }
+  | { readonly kind: 'always' }
+  | { readonly kind: 'timeout' }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'unavailable'; readonly reason: McpApprovalStopReason }
 
 /** Requests currently waiting for an answer, keyed by id. */
 const PENDING = new Map<string, PendingEntry>()
@@ -50,7 +69,29 @@ export interface ApprovalRequestInput {
   readonly tool: string
   readonly toolName: string
   readonly arguments: unknown
+  /** Correlated tool call, kept for the audit trail. */
+  readonly callId?: string | undefined
+  /** Argument names only; values never enter the audit log. */
+  readonly argKeys?: readonly string[]
   readonly signal?: AbortSignal | undefined
+  /**
+   * Audit the request before it becomes visible. A throw fails the request
+   * closed: no unlogged approval is ever queued.
+   */
+  readonly onAsked?: ((view: McpPendingApproval) => void) | undefined
+}
+
+/** Wall-clock of the last browser poll; undefined until one connects. */
+let lastClientSeenAt: number | undefined
+
+/** Record one browser poll of the approval queue. */
+export function noteApprovalClientSeen(now = Date.now()): void {
+  lastClientSeenAt = now
+}
+
+/** Whether a browser polled recently enough to own a card. */
+function clientIsFresh(now = Date.now()): boolean {
+  return lastClientSeenAt !== undefined && now - lastClientSeenAt <= MCP_APPROVAL_CLIENT_FRESH_MS
 }
 
 /**
@@ -58,49 +99,69 @@ export interface ApprovalRequestInput {
  * @param input - call identity, arguments and cancellation.
  * @returns the decision; denial is also the timeout and abort outcome.
  */
-export function requestToolApproval(input: ApprovalRequestInput): Promise<McpApprovalDecision> {
+export function requestToolApproval(input: ApprovalRequestInput): Promise<McpApprovalResult> {
   const sessionId = input.sessionId
-  if (sessionId === undefined || sessionId === '') return Promise.resolve('deny')
+  if (sessionId === undefined || sessionId === '') {
+    return Promise.resolve({ kind: 'unavailable', reason: 'no-session' })
+  }
 
   const id = randomUUID()
   const { fields, raw } = summarizeArguments(input.arguments)
+  const view: McpPendingApproval = {
+    id,
+    sessionId,
+    server: input.server,
+    tool: input.tool,
+    toolName: input.toolName,
+    fields,
+    raw,
+    createdAt: new Date().toISOString(),
+  }
 
-  return new Promise<McpApprovalDecision>((resolve) => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const onAbort = (): void => { settle('deny') }
+  try {
+    input.onAsked?.(view)
+  } catch {
+    return Promise.resolve({ kind: 'unavailable', reason: 'audit' })
+  }
+
+  return new Promise<McpApprovalResult>((resolve) => {
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    let grace: ReturnType<typeof setTimeout> | undefined
     let settled = false
 
-    const settle = (decision: McpApprovalDecision): void => {
+    const settle = (result: McpApprovalResult): void => {
       if (settled) return
       settled = true
-      if (timer !== undefined) clearTimeout(timer)
+      if (timeout !== undefined) clearTimeout(timeout)
+      if (grace !== undefined) clearTimeout(grace)
       input.signal?.removeEventListener('abort', onAbort)
       PENDING.delete(id)
-      resolve(decision)
+      resolve(result)
     }
+    const onAbort = (): void => { settle({ kind: 'cancelled' }) }
 
-    timer = setTimeout(() => { settle('deny') }, MCP_APPROVAL_TIMEOUT_MS)
-    timer.unref?.()
+    // A page that never polls means no card can be shown. Give the tab one
+    // poll interval to announce itself, then fail closed instead of waiting
+    // the full five minutes for an answer that cannot arrive.
+    grace = setTimeout(() => {
+      if (!clientIsFresh()) settle({ kind: 'unavailable', reason: 'no-client' })
+    }, MCP_APPROVAL_CLIENT_GRACE_MS)
+    grace.unref?.()
+
+    timeout = setTimeout(() => { settle({ kind: 'timeout' }) }, MCP_APPROVAL_TIMEOUT_MS)
+    timeout.unref?.()
+
     if (input.signal !== undefined) {
       if (input.signal.aborted) {
-        settle('deny')
+        settle({ kind: 'cancelled' })
         return
       }
       input.signal.addEventListener('abort', onAbort, { once: true })
     }
 
     PENDING.set(id, {
-      view: {
-        id,
-        sessionId,
-        server: input.server,
-        tool: input.tool,
-        toolName: input.toolName,
-        fields,
-        raw,
-        createdAt: new Date().toISOString(),
-      },
-      settle,
+      view,
+      settle: (result) => { settle(result) },
     })
   })
 }
@@ -127,13 +188,13 @@ export function listPendingApprovals(sessionId?: string): McpPendingApproval[] {
 export function answerPendingApproval(id: string, decision: McpApprovalDecision): boolean {
   const entry = PENDING.get(id)
   if (entry === undefined) return false
-  entry.settle(decision)
+  entry.settle({ kind: decision })
   return true
 }
 
-/** Settle every request as denied; used when the Host tears down or in tests. */
+/** Settle every request as cancelled; used when the Host tears down or in tests. */
 export function clearPendingApprovals(): void {
-  for (const entry of [...PENDING.values()]) entry.settle('deny')
+  for (const entry of [...PENDING.values()]) entry.settle({ kind: 'cancelled' })
 }
 
 /**

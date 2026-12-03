@@ -94,12 +94,14 @@ describe('custom approval takeover', () => {
       const h = harness(['mcp__srv__b'])
       installMcpToolGate(h.scope as unknown as Context, dir)
       const next = vi.fn(async () => ({ kind: 'allow' }))
+      const append = vi.fn()
+      const inject = vi.fn()
       const running = h.call(
         'tools/pre-execute',
         {
           name: 'mcp__srv__b',
           arguments: { command: 'lsof -i :3080' },
-          agent: { id: 'sess-gate' },
+          agent: { id: 'sess-gate', session: { append }, inject },
           signal: new AbortController().signal,
         },
         next,
@@ -113,10 +115,25 @@ describe('custom approval takeover', () => {
       expect(pending?.fields).toEqual([{ key: 'command', value: 'lsof -i :3080' }])
 
       answerPendingApproval(pending!.id, 'deny')
-      const result = (await running)[0] as { kind: string; reason?: string }
+      const result = (await running)[0] as {
+        kind: string
+        reason?: string
+        info?: { readonly name?: string; readonly code?: string }
+      }
       expect(result.kind).toBe('deny')
-      expect(result.reason).toContain('已拒绝')
+      expect(result.reason).toContain('用户拒绝')
+      expect(result.info).toEqual({ name: 'ApprovalError', code: 'APPROVAL_REJECTED' })
       expect(next).not.toHaveBeenCalled()
+      expect(append).toHaveBeenCalledWith('mcp/approval-asked', expect.objectContaining({
+        id: pending!.id,
+        server: 'srv',
+        tool: 'b',
+        argKeys: ['command'],
+      }))
+      expect(append).toHaveBeenCalledWith('mcp/approval-decided', expect.objectContaining({
+        id: pending!.id,
+        outcome: 'deny',
+      }))
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -134,12 +151,14 @@ describe('custom approval takeover', () => {
       const h = harness(['mcp__srv__b'])
       installMcpToolGate(h.scope as unknown as Context, dir)
       const next = vi.fn(async () => ({ kind: 'allow' }))
+      const append = vi.fn()
+      const inject = vi.fn()
       const running = h.call(
         'tools/pre-execute',
         {
           name: 'mcp__srv__b',
           arguments: {},
-          agent: { id: 'sess-always' },
+          agent: { id: 'sess-always', session: { append }, inject },
           signal: new AbortController().signal,
         },
         next,
@@ -153,6 +172,131 @@ describe('custom approval takeover', () => {
       expect(result.kind).toBe('allow')
       expect(next).toHaveBeenCalledTimes(1)
       expect((await readPolicy(dir)).servers.srv?.tools.b).toBe('allow')
+      expect(append).toHaveBeenCalledWith('mcp/tool-policy-changed', expect.objectContaining({
+        server: 'srv',
+        tool: 'b',
+        from: 'ask',
+        to: 'allow',
+      }))
+      expect(append).toHaveBeenCalledWith('mcp/approval-decided', expect.objectContaining({
+        outcome: 'always',
+        policyWritten: true,
+      }))
+      expect(inject).toHaveBeenCalledTimes(1)
+      const message = inject.mock.calls[0]?.[0] as { content?: readonly { text?: string }[] }
+      expect(message.content?.[0]?.text).toContain('srv/b')
+      expect(message.content?.[0]?.text).toContain('no longer ask')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed when the asked audit cannot be written', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-gate-'))
+    try {
+      await writePolicy(dir, {
+        version: 1,
+        servers: { srv: { fallback: 'deny', tools: { b: 'ask' } } },
+      })
+      await reloadGatePolicy(dir)
+
+      const h = harness(['mcp__srv__b'])
+      installMcpToolGate(h.scope as unknown as Context, dir)
+      const next = vi.fn(async () => ({ kind: 'allow' }))
+      const append = vi.fn(() => { throw new Error('disk full') })
+      const result = (await h.call(
+        'tools/pre-execute',
+        {
+          name: 'mcp__srv__b',
+          arguments: {},
+          agent: { id: 'sess-audit-fail', session: { append }, inject: vi.fn() },
+          signal: new AbortController().signal,
+        },
+        next,
+      ))[0] as { kind: string; info?: { readonly code?: string } }
+
+      expect(result.kind).toBe('deny')
+      expect(result.info?.code).toBe('APPROVAL_UNAVAILABLE')
+      expect(next).not.toHaveBeenCalled()
+      expect(append).toHaveBeenCalledTimes(1)
+      expect(append).toHaveBeenCalledWith('mcp/approval-asked', expect.anything())
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed when the decided audit cannot be written for a grant', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-gate-'))
+    try {
+      await writePolicy(dir, {
+        version: 1,
+        servers: { srv: { fallback: 'deny', tools: { b: 'ask' } } },
+      })
+      await reloadGatePolicy(dir)
+
+      const h = harness(['mcp__srv__b'])
+      installMcpToolGate(h.scope as unknown as Context, dir)
+      const next = vi.fn(async () => ({ kind: 'allow' }))
+      const append = vi.fn()
+        .mockImplementationOnce(() => undefined)
+        .mockImplementationOnce(() => { throw new Error('disk full') })
+      const running = h.call(
+        'tools/pre-execute',
+        {
+          name: 'mcp__srv__b',
+          arguments: {},
+          agent: { id: 'sess-decided-fail', session: { append }, inject: vi.fn() },
+          signal: new AbortController().signal,
+        },
+        next,
+      )
+      await vi.waitFor(() => {
+        expect(listPendingApprovals('sess-decided-fail')).toHaveLength(1)
+      })
+      answerPendingApproval(listPendingApprovals('sess-decided-fail')[0]!.id, 'allow')
+      const result = (await running)[0] as { kind: string; info?: { readonly code?: string } }
+      expect(result.kind).toBe('deny')
+      expect(result.info?.code).toBe('APPROVAL_UNAVAILABLE')
+      expect(next).not.toHaveBeenCalled()
+      expect(append).toHaveBeenCalledTimes(2)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('cancels the call when it is aborted while the card is open', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-gate-'))
+    try {
+      await writePolicy(dir, {
+        version: 1,
+        servers: { srv: { fallback: 'deny', tools: { b: 'ask' } } },
+      })
+      await reloadGatePolicy(dir)
+
+      const h = harness(['mcp__srv__b'])
+      installMcpToolGate(h.scope as unknown as Context, dir)
+      const next = vi.fn(async () => ({ kind: 'allow' }))
+      const controller = new AbortController()
+      const append = vi.fn()
+      const running = h.call(
+        'tools/pre-execute',
+        {
+          name: 'mcp__srv__b',
+          arguments: {},
+          agent: { id: 'sess-cancel', session: { append }, inject: vi.fn() },
+          signal: controller.signal,
+        },
+        next,
+      )
+
+      await vi.waitFor(() => {
+        expect(listPendingApprovals('sess-cancel')).toHaveLength(1)
+      })
+      controller.abort()
+      const result = (await running)[0] as { kind: string }
+      expect(result.kind).toBe('cancel')
+      expect(next).not.toHaveBeenCalled()
+      expect(append).toHaveBeenCalledWith('mcp/approval-decided', expect.objectContaining({ outcome: 'cancel' }))
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

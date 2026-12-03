@@ -44,7 +44,7 @@ export const MCP_DEFAULT_TIMEOUT_MS = 60_000
 export const MCP_SECRET_MASK = '••••••••'
 
 /** Client version reported to MCP servers by the probe and diagnose calls. */
-export const MCP_CLIENT_VERSION = '0.11.2'
+export const MCP_CLIENT_VERSION = '0.12.0'
 
 /**
  * A form / import payload this plugin can explain to a human.

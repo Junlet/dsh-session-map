@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.12.0] — 2026-12-03
+
+### 新增
+
+- **审批审计**：每次 MCP 审批都会写入三条 log-only 会话事件——`mcp/approval-asked`、`mcp/approval-decided`、`mcp/tool-policy-changed`。参数只记录字段名，不记录值；asked 写入失败时请求直接按不可用拒绝，decided 写入失败时已授予的调用也会被拒绝，避免“执行了但没记录”。
+- **策略变更提示**：「总是放行」写入策略后，通过 `agent.inject` 给模型排一条 notice，告诉它该工具已改为「放行」；MCP 页监听 `dsh-mcp-policy-changed` 并重新拉取 state，权限行会自动更新。
+- **无审批界面快速失败**：浏览器每次轮询 `/approvals` 都会留下心跳；新请求 3 秒内没有心跳就按不可用拒绝，页面关闭或旧客户端不会再把工具挂满 5 分钟。
+
+### 变更
+
+- 审批结果不再一律按拒绝结算：用户拒绝返回带 `APPROVAL_REJECTED` 的 deny，超时和没有审批界面返回 `APPROVAL_UNAVAILABLE`，调用被取消返回 `cancel`。
+- 有审批界面时仍保留 5 分钟等待窗口。
+
 ## [0.11.2] — 2026-12-03
 
 ### 修复

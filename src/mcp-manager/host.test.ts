@@ -463,7 +463,7 @@ describe('routes', () => {
       body: { id: pending[0]!.id, decision: 'allow' },
     })
     expect(answered.status).toBe(200)
-    await expect(decision).resolves.toBe('allow')
+    await expect(decision).resolves.toEqual({ kind: 'allow' })
 
     const stale = await invokeRoute(server, {
       method: 'POST',
