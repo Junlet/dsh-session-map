@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.12.1] — 2026-12-03
+
+### 修复
+
+- **会话列表显示原生审批标记**：自定义 MCP 审批的 pending interaction 现在使用 DSH 认识的 `kind: 'approval'`，会话标题前会出现原生黄色警示点，右侧时间替换为「待审批」。卡片选择仍靠 `instanceof`，不会和 DSH 原生审批卡互相抢占。
+
 ## [0.12.0] — 2026-12-03
 
 ### 新增

@@ -49,7 +49,11 @@ function routeUrl(path: string): string {
 /** One pending request plus its answer channel and queue position. */
 export class McpApprovalInteraction implements PendingInteractionBase {
   readonly key: string
-  readonly kind = 'mcp-approval'
+  // The workspace Session row only paints its warning dot and 「待审批」 label
+  // for the product's own pending kinds. Present as `approval` so a custom MCP
+  // card gets the same attention marker; selection is still `instanceof`, so
+  // neither approval UI can claim the other's request.
+  readonly kind = 'approval'
   readonly sessionId: string
   readonly view: McpPendingApproval
   /** Pending count for the same Session, for the `1 / N` label. */
