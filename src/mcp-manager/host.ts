@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url'
 import { isMap, isSeq, parseDocument, stringify } from 'yaml'
 import type { Document, Node } from 'yaml'
 import { errorMessage } from '../git-workspace/git'
+import { resolveDshHome as sharedDshHome } from '../dsh-home'
 import {
   isTrustedRequest,
   readJsonBody,
@@ -319,8 +320,7 @@ export function resolveDshHome(
   env: Readonly<Record<string, string | undefined>> = process.env,
   home: string = homedir(),
 ): string {
-  const configured = nonEmptyString(env.DSH_HOME)
-  return resolve(configured ?? join(home, '.dsh'))
+  return sharedDshHome(env, home)
 }
 
 /**

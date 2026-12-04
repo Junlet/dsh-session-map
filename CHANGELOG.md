@@ -2,6 +2,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.13.1] — 2026-12-04
+
+### 修复
+
+- **审批审计不再写进会话日志**：0.12.0 通过 `session.append()` 写入 `mcp/approval-asked`、`mcp/approval-decided`、`mcp/tool-policy-changed` 三个自定义事件。DSH 的会话日志是封闭的 fail-closed 事件词表——读取时遇到不认识、又没有 `ignorable: true` 标记的事件，会**拒绝整条日志**，表现为「历史加载失败」。这三个类型不在 DSH 已知类型表里，所以只要某个会话触发过一次审批，它的历史就再也打不开。
+- 审计记录改存 `$DSH_HOME/session-map/approvals/<sessionId>.jsonl`（一行一条 JSON，带 `v` 版本号），**完全不碰会话日志**。字段与失败语义不变：参数只记字段名；asked 写失败请求直接按不可用拒绝，decided 写失败时已授予的调用也会被拒绝。
+- 读取侧容忍坏行（崩溃导致的半行）和其他格式版本的行，按会话回放。
+- `$DSH_HOME` 的解析收敛到 `src/dsh-home.ts` 一份，不再在 MCP 与用量统计里各写一遍。
+
+### 说明
+
+- 现在归第三方 bundle 的日志事件没有安全写法：`appendPluginRecord()` 绑定的是 harness 自己的模块实例和 `plugin:` 命名空间，profile 里的插件解析不到这个包；声明合并 `SessionEventMap` 只影响类型，改不到运行时那份已知类型表。因此插件自有的持久状态一律放在 `$DSH_HOME/session-map/` 下。
+- 已经产生的坏日志不在本版本处理范围内：需要给那三类事件补 `ignorable: true` 才能重新打开（本机 5 个会话已手工修复）。
+
 ## [0.13.0] — 2026-12-03
 
 ### 新增

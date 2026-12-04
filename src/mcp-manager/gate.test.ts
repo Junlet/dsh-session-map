@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { installMcpToolGate, mcpGateHealth, reloadGatePolicy } from './gate'
+import { readApprovalAudit } from './approval-audit'
 import { answerPendingApproval, clearPendingApprovals, listPendingApprovals } from './approval-broker'
 import { readPolicy } from './policy'
 import { writePolicy } from './policy'
@@ -77,6 +78,11 @@ function harness(
   }
 }
 
+/** Audit directory the tests hand the gate; production defaults under `$DSH_HOME`. */
+function auditDirOf(dir: string): string {
+  return join(dir, 'approvals')
+}
+
 afterEach(() => {
   clearPendingApprovals()
 })
@@ -92,16 +98,14 @@ describe('custom approval takeover', () => {
       await reloadGatePolicy(dir)
 
       const h = harness(['mcp__srv__b'])
-      installMcpToolGate(h.scope as unknown as Context, dir)
+      installMcpToolGate(h.scope as unknown as Context, dir, { auditDir: auditDirOf(dir) })
       const next = vi.fn(async () => ({ kind: 'allow' }))
-      const append = vi.fn()
-      const inject = vi.fn()
       const running = h.call(
         'tools/pre-execute',
         {
           name: 'mcp__srv__b',
           arguments: { command: 'lsof -i :3080' },
-          agent: { id: 'sess-gate', session: { append }, inject },
+          agent: { id: 'sess-gate', inject: vi.fn() },
           signal: new AbortController().signal,
         },
         next,
@@ -124,16 +128,19 @@ describe('custom approval takeover', () => {
       expect(result.reason).toContain('用户拒绝')
       expect(result.info).toEqual({ name: 'ApprovalError', code: 'APPROVAL_REJECTED' })
       expect(next).not.toHaveBeenCalled()
-      expect(append).toHaveBeenCalledWith('mcp/approval-asked', expect.objectContaining({
+
+      const records = readApprovalAudit(auditDirOf(dir), 'sess-gate')
+      expect(records.map(record => record.kind)).toEqual(['asked', 'decided'])
+      expect(records[0]).toMatchObject({
+        kind: 'asked',
         id: pending!.id,
         server: 'srv',
         tool: 'b',
         argKeys: ['command'],
-      }))
-      expect(append).toHaveBeenCalledWith('mcp/approval-decided', expect.objectContaining({
-        id: pending!.id,
-        outcome: 'deny',
-      }))
+      })
+      expect(records[1]).toMatchObject({ kind: 'decided', id: pending!.id, outcome: 'deny' })
+      // Only argument names are recorded; a value never enters the audit trail.
+      expect(JSON.stringify(records)).not.toContain('lsof')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -149,16 +156,15 @@ describe('custom approval takeover', () => {
       await reloadGatePolicy(dir)
 
       const h = harness(['mcp__srv__b'])
-      installMcpToolGate(h.scope as unknown as Context, dir)
+      installMcpToolGate(h.scope as unknown as Context, dir, { auditDir: auditDirOf(dir) })
       const next = vi.fn(async () => ({ kind: 'allow' }))
-      const append = vi.fn()
       const inject = vi.fn()
       const running = h.call(
         'tools/pre-execute',
         {
           name: 'mcp__srv__b',
           arguments: {},
-          agent: { id: 'sess-always', session: { append }, inject },
+          agent: { id: 'sess-always', inject },
           signal: new AbortController().signal,
         },
         next,
@@ -172,16 +178,18 @@ describe('custom approval takeover', () => {
       expect(result.kind).toBe('allow')
       expect(next).toHaveBeenCalledTimes(1)
       expect((await readPolicy(dir)).servers.srv?.tools.b).toBe('allow')
-      expect(append).toHaveBeenCalledWith('mcp/tool-policy-changed', expect.objectContaining({
+
+      const records = readApprovalAudit(auditDirOf(dir), 'sess-always')
+      expect(records.map(record => record.kind)).toEqual(['asked', 'policy-changed', 'decided'])
+      expect(records[1]).toMatchObject({
+        kind: 'policy-changed',
         server: 'srv',
         tool: 'b',
         from: 'ask',
         to: 'allow',
-      }))
-      expect(append).toHaveBeenCalledWith('mcp/approval-decided', expect.objectContaining({
-        outcome: 'always',
-        policyWritten: true,
-      }))
+      })
+      expect(records[2]).toMatchObject({ kind: 'decided', outcome: 'always', policyWritten: true })
+
       expect(inject).toHaveBeenCalledTimes(1)
       const message = inject.mock.calls[0]?.[0] as { content?: readonly { text?: string }[] }
       expect(message.content?.[0]?.text).toContain('srv/b')
@@ -200,16 +208,20 @@ describe('custom approval takeover', () => {
       })
       await reloadGatePolicy(dir)
 
+      // A file where the audit directory should be: the first append throws,
+      // exactly like a full disk or a read-only home.
+      const auditDir = join(dir, 'approvals-blocked')
+      await writeFile(auditDir, 'not a directory')
+
       const h = harness(['mcp__srv__b'])
-      installMcpToolGate(h.scope as unknown as Context, dir)
+      installMcpToolGate(h.scope as unknown as Context, dir, { auditDir })
       const next = vi.fn(async () => ({ kind: 'allow' }))
-      const append = vi.fn(() => { throw new Error('disk full') })
       const result = (await h.call(
         'tools/pre-execute',
         {
           name: 'mcp__srv__b',
           arguments: {},
-          agent: { id: 'sess-audit-fail', session: { append }, inject: vi.fn() },
+          agent: { id: 'sess-audit-fail', inject: vi.fn() },
           signal: new AbortController().signal,
         },
         next,
@@ -218,8 +230,8 @@ describe('custom approval takeover', () => {
       expect(result.kind).toBe('deny')
       expect(result.info?.code).toBe('APPROVAL_UNAVAILABLE')
       expect(next).not.toHaveBeenCalled()
-      expect(append).toHaveBeenCalledTimes(1)
-      expect(append).toHaveBeenCalledWith('mcp/approval-asked', expect.anything())
+      // An unlogged request never reaches the queue.
+      expect(listPendingApprovals('sess-audit-fail')).toHaveLength(0)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -234,18 +246,21 @@ describe('custom approval takeover', () => {
       })
       await reloadGatePolicy(dir)
 
+      let writes = 0
+      const auditSink = (): void => {
+        writes += 1
+        if (writes > 1) throw new Error('disk full')
+      }
+
       const h = harness(['mcp__srv__b'])
-      installMcpToolGate(h.scope as unknown as Context, dir)
+      installMcpToolGate(h.scope as unknown as Context, dir, { auditDir: auditDirOf(dir), auditSink })
       const next = vi.fn(async () => ({ kind: 'allow' }))
-      const append = vi.fn()
-        .mockImplementationOnce(() => undefined)
-        .mockImplementationOnce(() => { throw new Error('disk full') })
       const running = h.call(
         'tools/pre-execute',
         {
           name: 'mcp__srv__b',
           arguments: {},
-          agent: { id: 'sess-decided-fail', session: { append }, inject: vi.fn() },
+          agent: { id: 'sess-decided-fail', inject: vi.fn() },
           signal: new AbortController().signal,
         },
         next,
@@ -258,7 +273,8 @@ describe('custom approval takeover', () => {
       expect(result.kind).toBe('deny')
       expect(result.info?.code).toBe('APPROVAL_UNAVAILABLE')
       expect(next).not.toHaveBeenCalled()
-      expect(append).toHaveBeenCalledTimes(2)
+      // Asked succeeded, decided threw: a granted call is never left unlogged.
+      expect(writes).toBe(2)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -274,16 +290,15 @@ describe('custom approval takeover', () => {
       await reloadGatePolicy(dir)
 
       const h = harness(['mcp__srv__b'])
-      installMcpToolGate(h.scope as unknown as Context, dir)
+      installMcpToolGate(h.scope as unknown as Context, dir, { auditDir: auditDirOf(dir) })
       const next = vi.fn(async () => ({ kind: 'allow' }))
       const controller = new AbortController()
-      const append = vi.fn()
       const running = h.call(
         'tools/pre-execute',
         {
           name: 'mcp__srv__b',
           arguments: {},
-          agent: { id: 'sess-cancel', session: { append }, inject: vi.fn() },
+          agent: { id: 'sess-cancel', inject: vi.fn() },
           signal: controller.signal,
         },
         next,
@@ -296,7 +311,9 @@ describe('custom approval takeover', () => {
       const result = (await running)[0] as { kind: string }
       expect(result.kind).toBe('cancel')
       expect(next).not.toHaveBeenCalled()
-      expect(append).toHaveBeenCalledWith('mcp/approval-decided', expect.objectContaining({ outcome: 'cancel' }))
+
+      const records = readApprovalAudit(auditDirOf(dir), 'sess-cancel')
+      expect(records[records.length - 1]).toMatchObject({ kind: 'decided', outcome: 'cancel' })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

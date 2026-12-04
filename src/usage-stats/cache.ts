@@ -17,8 +17,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { SUMMARY_RULES_VERSION, table, type Bucket, type SessionSummary } from './model'
 
 /** One cached log. */
@@ -37,20 +36,8 @@ export interface UsageCacheFile {
   readonly entries: Record<string, CacheEntry>
 }
 
-/**
- * Resolve the DSH home the way the product does: a set, non-blank `DSH_HOME`
- * wins over `<home>/.dsh`.
- * @param env - environment to read.
- * @param home - OS home directory.
- * @returns absolute DSH home.
- */
-export function resolveDshHome(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-  home: string = homedir(),
-): string {
-  const override = typeof env.DSH_HOME === 'string' ? env.DSH_HOME.trim() : ''
-  return override === '' ? resolve(join(home, '.dsh')) : resolve(override)
-}
+/** Re-exported so every existing caller keeps one import site. */
+export { resolveDshHome } from '../dsh-home'
 
 /** Default cache file under one DSH home. */
 export function defaultCachePath(dshHome: string): string {

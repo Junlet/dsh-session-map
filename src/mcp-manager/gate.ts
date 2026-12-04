@@ -25,9 +25,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import { watch } from 'node:fs'
 import { POLICY_FILE_NAME, readPolicy, permissionOf, updateServerPolicy, type PolicyFile } from './policy'
 import { requestToolApproval } from './approval-broker'
-import { argumentKeys, createApprovalAudit, type AuditSessionLike, type McpApprovalAuditOutcome } from './approval-audit'
+import { argumentKeys, createApprovalAudit, type ApprovalAuditSink, type McpApprovalAuditOutcome } from './approval-audit'
 import { notifyMcpToolAllowed } from './approval-notice'
 import type { McpGateHealth, ToolPermission } from './model'
+import { approvalAuditDir, resolveDshHome } from '../dsh-home'
 
 /** Structural face of the tool registry this gate needs. */
 interface ToolsLike {
@@ -52,8 +53,6 @@ interface ToolCallLike {
   /** Session-backed agent identity, used to route the approval card. */
   readonly agent?: {
     readonly id?: unknown
-    /** The call's session log, when the agent exposes one. */
-    readonly session?: AuditSessionLike
     /** Queue model-facing context for a later pre-step. */
     inject?(message: unknown): void
   }
@@ -224,11 +223,12 @@ function approvalDenial(
  *
  * @param ctx - plugin context.
  * @param profileDir - profile directory holding the policy file.
+ * @param options - audit location and writer override.
  */
-export function installMcpToolGate(ctx: Context, profileDir: string): void {
+export function installMcpToolGate(ctx: Context, profileDir: string, options: McpGateOptions = {}): void {
   try {
     void reloadGatePolicy(profileDir)
-    installGate(ctx, profileDir)
+    installGate(ctx, profileDir, options)
     watchPolicyFile(ctx, profileDir)
   } catch (error: unknown) {
     // A gate that cannot install must not take this plugin, and the Host's
@@ -236,6 +236,17 @@ export function installMcpToolGate(ctx: Context, profileDir: string): void {
     const message = error instanceof Error ? error.message : String(error)
     setHealth({ active: false, reason: `权限门安装失败：${message}` })
   }
+}
+
+/** What the gate may tune; production passes nothing. */
+export interface McpGateOptions {
+  /**
+   * Directory receiving one `<sessionId>.jsonl` audit file per session;
+   * defaults to `$DSH_HOME/session-map/approvals`.
+   */
+  readonly auditDir?: string
+  /** Test seam for the one line writer; defaults to the on-disk appender. */
+  readonly auditSink?: ApprovalAuditSink
 }
 
 /**
@@ -275,7 +286,7 @@ function watchPolicyFile(ctx: Context, profileDir: string): void {
 }
 
 /** Register the three seams; kept separate so one failure cannot escape `apply`. */
-function installGate(ctx: Context, profileDir: string): void {
+function installGate(ctx: Context, profileDir: string, options: McpGateOptions): void {
   ctx.inject(['tools', 'agents'], (scope) => {
     const tools = lookup<ToolsLike>(scope, 'tools')
     const agents = lookup<AgentsLike>(scope, 'agents')
@@ -283,6 +294,7 @@ function installGate(ctx: Context, profileDir: string): void {
       setHealth({ active: false, reason: '当前 profile 没有 tools / agents 服务' })
       return
     }
+    const auditDir = options.auditDir ?? approvalAuditDir(resolveDshHome())
     if (
       typeof tools.getAll !== 'function'
       && typeof tools.definitions !== 'function'
@@ -411,17 +423,22 @@ function installGate(ctx: Context, profileDir: string): void {
         if (exec.signal?.aborted === true) return { kind: 'cancel' }
 
         const argKeys = argumentKeys(exec.arguments)
-        const audit = createApprovalAudit(exec.agent?.session, {
-          server: decision.server,
-          tool: decision.tool,
-          toolName: exec.name,
-          ...exec.callId === undefined ? {} : { callId: exec.callId },
-          argKeys,
-        })
+        const sessionId = exec.agent?.id === undefined ? undefined : String(exec.agent.id)
+        const audit = createApprovalAudit(
+          sessionId === undefined ? undefined : { dir: auditDir, sessionId },
+          {
+            server: decision.server,
+            tool: decision.tool,
+            toolName: exec.name,
+            ...exec.callId === undefined ? {} : { callId: exec.callId },
+            argKeys,
+          },
+          options.auditSink,
+        )
         const askedAt = new Date().toISOString()
         let approvalId: string | undefined
         const result = await requestToolApproval({
-          sessionId: exec.agent?.id === undefined ? undefined : String(exec.agent.id),
+          sessionId,
           server: decision.server,
           tool: decision.tool,
           toolName: exec.name,
