@@ -6,6 +6,21 @@ DSH 的会话会从某一轮分叉出去，可左侧栏只是一张平铺列表�
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![GitHub stars](https://img.shields.io/github/stars/xiguazhiPrince/dsh-session-map?style=flat&label=stars)](https://github.com/xiguazhiPrince/dsh-session-map/stargazers)
 
+## 本地增强（Junlet fork）
+
+> 本仓库是原作者的 fork；以下改动都在 `local-enhancements` 分支，原作者的功能与许可保持不变。
+
+- **全局悬浮图谱**：图谱可以作为常驻浮窗打开。标题栏可拖动、最小化（画布保持挂载，缩放/平移不丢失）、双击标题栏折叠/展开；四条边和四个角都能拖动调整大小，窗口位置与尺寸保存在本机。
+- **左侧栏全页入口**：设置中开启「左侧栏显示会话图谱按钮」后，左侧栏全局面板列表会出现「会话图谱」，点击后像「插件」一样把主区域切换到完整图谱页面。
+- **跨会话视角保持**：所有图谱首次打开时统一「适应窗口」；之后切换会话不再自动重新适应或定位。右侧栏图谱通过每实例缓存保持视角，悬浮窗与全页面板本身就不会重建。
+- **跳转不误触其它视图**：从悬浮窗或全页图谱打开会话，不会再自动打开右侧栏图谱；只有右侧栏图谱自己的跳转保留跟随行为。双击节点仍会跳到对应轮次。
+- **滚轮模式**：设置里可切换「滚轮上下平移 + Ctrl/⌘ 缩放」和「滚轮直接缩放 + Shift 左右平移」，切换后所有已打开的图谱立即生效。
+- **彻底删除与回收站**：右侧图谱节点的删除动作改为移入 `~/.dsh/session-trash`，保留会话目录、投影缓存与 meta；设置页「回收站」可一键恢复。标签页里的「彻底删除」入口已移除，删除前会通知会话标签栏关闭对应 tab。
+- **主对话与归档解耦**：设为主对话只改目录偏好，取消主对话不再自动归档；归档/取消归档不再改动主对话列表。改为主对话的分支会在图谱节点上显示「主」徽标。
+- **左侧目录分支过滤**：与 `dsh-better-workspace` 配合，目录默认只列主对话；兼容 `parentSessionId`，并读取 fork 账本镜像与 `/plugin-session-lineage/state` 的 `isSeeded`。该过滤补丁由 `dsh-better-workspace` 插件提供。
+- **工具栏整理**：竖向/横向布局、三个开关与操作提示收进「视图 ▾」；缩放 −/+/百分比浮在画布右上角；「隐藏已归档会话」独立开关；修复悬浮按钮被画布拖拽拦截的问题。
+- **设置集中**：「目录只显示主对话」「固定图谱」「悬浮图谱」「左侧栏按钮」「滚轮模式」「回收站」都在 设置 → 会话图谱。
+
 ## 功能
 
 <table>
@@ -97,11 +112,13 @@ Settings →「用量统计」把本机全部会话日志汇总成一张 GitHub 
 dsh plugin --profile web add @xiguazhiprince/dsh-session-map
 ```
 
-**或直接从 GitHub main 安装**（最新功能都在这里）：
+**安装本 fork 的本地增强版**（包含上面「本地增强」章节的全部功能）：
 
 ```sh
-dsh plugin --profile web add github:xiguazhiPrince/dsh-session-map
+dsh plugin --profile web add github:Junlet/dsh-session-map
 ```
+
+代码在 `local-enhancements` 分支；若安装工具只取默认分支，请从该分支安装或手动检出。原作者仓库仍是 `github:xiguazhiPrince/dsh-session-map`。
 
 装完**重启该 profile 的进程并刷新页面**，插件才会加载（profile 的 bundle 列表在启动时读取）。profile 名要已经存在于 `$DSH_HOME/profiles` 下；想新建可以先用模板派生：`dsh myweb --from-default-profile web`。
 
