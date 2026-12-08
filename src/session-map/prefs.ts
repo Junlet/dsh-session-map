@@ -441,3 +441,60 @@ export function useWheelMode(): [WheelMode, (next: WheelMode) => void] {
   }, [])
   return [mode, update]
 }
+
+/** Browser-local key for reusing the current tab page when the map jumps. */
+export const REUSE_TAB_KEY = 'dsh.session-map.reuseTab'
+
+/** Window event that announces a reuse-tab change in this tab. */
+export const REUSE_TAB_EVENT = 'dsh-session-map:reuse-tab'
+
+/** Shipped behaviour: a double-click jump keeps the tab strip's length. */
+export const DEFAULT_REUSE_TAB = true
+
+/**
+ * Read this browser's reuse-tab preference.
+ * @returns whether a jump should reuse the tab page already on screen.
+ */
+export function loadReuseTab(): boolean {
+  if (typeof localStorage === 'undefined') return DEFAULT_REUSE_TAB
+  try {
+    const raw = localStorage.getItem(REUSE_TAB_KEY)
+    return raw === null ? DEFAULT_REUSE_TAB : raw !== 'false'
+  } catch {
+    return DEFAULT_REUSE_TAB
+  }
+}
+
+/**
+ * Persist the reuse-tab preference and wake every mounted canvas.
+ * @param enabled - whether a jump should reuse the current tab page.
+ */
+export function storeReuseTab(enabled: boolean): void {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(REUSE_TAB_KEY, enabled ? 'true' : 'false')
+    } catch {
+      // The in-memory value still drives this page.
+    }
+  }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(REUSE_TAB_EVENT))
+}
+
+/** Subscribe one mounted canvas to the reuse-tab preference. */
+export function useReuseTab(): [boolean, (next: boolean) => void] {
+  const [enabled, setEnabled] = React.useState<boolean>(loadReuseTab)
+  React.useEffect(() => {
+    const sync = (): void => { setEnabled(loadReuseTab()) }
+    window.addEventListener(REUSE_TAB_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener(REUSE_TAB_EVENT, sync)
+      window.removeEventListener('storage', sync)
+    }
+  }, [])
+  const update = React.useCallback((next: boolean): void => {
+    storeReuseTab(next)
+    setEnabled(next)
+  }, [])
+  return [enabled, update]
+}

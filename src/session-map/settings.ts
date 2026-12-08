@@ -9,7 +9,7 @@
  * @module dsh-session-map/session-map/settings
  */
 import * as React from 'react'
-import { useDirectoryPrefs, useFloatMode, usePinMap, useSidebarButton, useWheelMode } from './prefs'
+import { useDirectoryPrefs, useFloatMode, usePinMap, useReuseTab, useSidebarButton, useWheelMode } from './prefs'
 
 /** Page-local styles, scoped to `dsmSet` so no other surface inherits them. */
 const CSS = `
@@ -275,6 +275,7 @@ export function SessionMapSettings(): React.ReactElement {
   const [floatMode, setFloatMode] = useFloatMode()
   const [sidebarButton, setSidebarButton] = useSidebarButton()
   const [wheelMode, setWheelMode] = useWheelMode()
+  const [reuseTab, setReuseTab] = useReuseTab()
 
   return React.createElement(
     'div',
@@ -297,6 +298,12 @@ export function SessionMapSettings(): React.ReactElement {
       '开启后鼠标滚轮直接缩放图谱，Shift + 滚轮左右平移；关闭后滚轮上下移动图谱，Ctrl / ⌘ + 滚轮缩放。切换后所有已打开的图谱立即生效，无需刷新。',
       wheelMode === 'zoom',
       next => { setWheelMode(next ? 'zoom' : 'pan') },
+    ),
+    switchRow(
+      '双击在同一标签页打开',
+      '开启后在图谱里双击会话节点跳转时，复用当前标签页（标签栏长度不变），不会为跨会话跳转新开一个标签；关闭后每跳到一个新会话就新建标签页。需要安装 dsh-tab-bar 才生效，未安装时按普通方式打开。',
+      reuseTab,
+      next => { setReuseTab(next) },
     ),
     switchRow(
       '左侧栏显示会话图谱按钮',

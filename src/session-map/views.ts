@@ -22,6 +22,7 @@ import {
   MIN_ZOOM,
   NODE_H,
   NODE_W,
+  OPEN_IN_CURRENT_TAB_EVENT,
   OPEN_IN_NEW_TAB_EVENT,
   OVERVIEW_KIND,
   PAD,
@@ -47,7 +48,7 @@ import { useFlag, withMember, type Flag } from './flags'
 import { clampNumber, errorText, formatCount, formatMs } from './format'
 import { currentForkParents, refreshSessionForks, subscribeSessionForks } from './forks'
 import { loadSessionCreatedAt } from './lineage'
-import { toggleFloatMap, useDirectoryPrefs, useFloatMode, useWheelMode, type WheelMode } from './prefs'
+import { toggleFloatMap, useDirectoryPrefs, useFloatMode, useReuseTab, useWheelMode, type WheelMode } from './prefs'
 
 // The toolbar's keyboard glyph. A dynamic package carries no icon library, so
 // the shape is drawn inline.
@@ -1137,6 +1138,11 @@ export function createMapView(
     const [wheelMode] = useWheelMode()
     const wheelModeRef = React.useRef(wheelMode)
     wheelModeRef.current = wheelMode
+    // Same trick for the tab preference: the click handlers are not re-created
+    // when the setting flips, so they read the latest value from a ref.
+    const [reuseTab] = useReuseTab()
+    const reuseTabRef = React.useRef(reuseTab)
+    reuseTabRef.current = reuseTab
     // A single click picks the Session the composer talks to; a double click
     // asks the conversation area to open it, and that navigation resets this.
     const [selectedSessionId, setSelectedSessionId] = React.useState<string>(
@@ -1495,14 +1501,29 @@ export function createMapView(
     }
 
     /**
-     * Open a Session in the conversation area. The map follows into the new
-     * Session when it currently sits in the right column, so the center stays
-     * on the map while the conversation changes.
+     * Open a Session in the conversation area.
+     *
+     * A double-click reads as "move this window", not "open another one": with
+     * the reuse-tab preference on, the jump first offers the Session to
+     * dsh-tab-bar, which then shows it in the tab page already on screen
+     * instead of growing a new one. That event is cancelable and optional, so
+     * with the setting off — or without that plugin — the Session opens the
+     * ordinary way. The map follows into the new Session when it currently sits
+     * in the right column, so the center stays on the map while the
+     * conversation changes.
      * @param sessionId - the Session to open.
      */
     const openSessionFromMap = (sessionId: string): void => {
       const follows = shouldFollowMapAfterJump(runtime, followOnJump)
-      runtime.openSession(sessionId)
+      let handled = false
+      if (reuseTabRef.current && typeof window !== 'undefined') {
+        const event = new CustomEvent(OPEN_IN_CURRENT_TAB_EVENT, {
+          detail: { sessionId },
+          cancelable: true,
+        })
+        handled = !window.dispatchEvent(event)
+      }
+      if (!handled) runtime.openSession(sessionId)
       if (follows) followMapIntoNextSession(runtime)
     }
 

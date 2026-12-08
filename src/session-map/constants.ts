@@ -122,6 +122,13 @@ export const DEFAULT_PIN_MAP = true
 export const OPEN_IN_NEW_TAB_EVENT = 'dsh-session-map:open-in-new-tab'
 
 /**
+ * Optional handshake with dsh-tab-bar: a cancelable event carrying the Session
+ * to show in the tab page already on screen. A double-click jump uses it so the
+ * strip keeps its length; with no listener the map falls back to a normal open.
+ */
+export const OPEN_IN_CURRENT_TAB_EVENT = 'dsh-session-map:open-in-current-tab'
+
+/**
  * Optional handshake with dsh-tab-bar: close the tab page representing one
  * Session so the Host can release its Agent before a permanent deletion.
  */

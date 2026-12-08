@@ -27,6 +27,9 @@ import {
   toggleFloatMap,
   WHEEL_MODE_EVENT,
   loadWheelMode,
+  REUSE_TAB_EVENT,
+  loadReuseTab,
+  storeReuseTab,
 } from './prefs'
 
 /** A minimal localStorage face over a Map. */
@@ -139,5 +142,15 @@ describe('floating map preferences', () => {
     expect(dispatched.some(event => event instanceof Event && event.type === WHEEL_MODE_EVENT)).toBe(true)
     storeWheelMode('pan')
     expect(loadWheelMode()).toBe('pan')
+  })
+
+  it('reuses the current tab by default and can be turned off', () => {
+    expect(loadReuseTab()).toBe(true)
+    storeReuseTab(false)
+    expect(loadReuseTab()).toBe(false)
+    const dispatched = vi.mocked(window.dispatchEvent).mock.calls.map(call => call[0])
+    expect(dispatched.some(event => event instanceof Event && event.type === REUSE_TAB_EVENT)).toBe(true)
+    storeReuseTab(true)
+    expect(loadReuseTab()).toBe(true)
   })
 })
