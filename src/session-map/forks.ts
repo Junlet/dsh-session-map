@@ -81,11 +81,46 @@ export function forkParentsFromEnvelope(value: unknown): Readonly<Record<string,
   return parents
 }
 
+/**
+ * Browser-local mirror of the merged child -> parent edge map. Other sidebar
+ * plugins (the directory's branch filter) cannot reach this module, so the
+ * mirror is the cross-plugin contract: a plain JSON object in localStorage
+ * plus one window event.
+ */
+export const FORK_PARENTS_KEY = 'dsh.session-map.forkParents'
+
+/** Window event announcing that the edge map changed for readers outside this plugin. */
+export const FORK_PARENTS_EVENT = 'dsh-session-map:fork-parents'
+
+/**
+ * Read the mirror this browser wrote last.
+ *
+ * Every field is re-checked: the stored value is untrusted, and a malformed or
+ * foreign mirror must degrade to "no cached forks".
+ * @returns child -> parent edges.
+ */
+function readCachedForkParents(): Record<string, string> {
+  if (typeof localStorage === 'undefined') return {}
+  try {
+    const raw = localStorage.getItem(FORK_PARENTS_KEY)
+    if (raw === null) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) return {}
+    const out: Record<string, string> = {}
+    for (const [child, parent] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof parent === 'string' && parent !== '' && parent !== child) out[child] = parent
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
 /** Edges this page observed itself; newer than any read and never overwritten by one. */
 const observed: Record<string, string> = {}
 
-/** Edges the Host ledger last answered. */
-let fetched: Readonly<Record<string, string>> = {}
+/** Edges the Host ledger last answered, seeded from the browser-local mirror. */
+let fetched: Readonly<Record<string, string>> = readCachedForkParents()
 
 /** Merged view, rebuilt only after a change. */
 let snapshot: Readonly<Record<string, string>> = {}
@@ -102,6 +137,15 @@ const listeners = new Set<() => void>()
 /** Rebuild the merged snapshot after a change and wake the mounted readers. */
 function changed(): void {
   stale = true
+  const next = currentForkParents()
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(FORK_PARENTS_KEY, JSON.stringify(next))
+    } catch {
+      // Private mode: this page still uses the in-memory map.
+    }
+  }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(FORK_PARENTS_EVENT))
   for (const listener of listeners) {
     try {
       listener()

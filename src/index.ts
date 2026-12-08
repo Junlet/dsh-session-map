@@ -34,6 +34,7 @@ import { installGitWorkspaceHost } from './git-workspace/host'
 import { installMcpToolGate } from './mcp-manager/gate'
 import { resolveProfileDir } from './mcp-manager/host'
 import { installMcpManagerHost } from './mcp-manager/host'
+import { installSessionDeleteHost } from './session-map/host-delete'
 import { installSessionForkHost } from './session-map/host-forks'
 import { installSessionLineageHost } from './session-map/host-lineage'
 import { installSkillCatalogHost } from './skill-catalog/host'
@@ -58,6 +59,7 @@ export function apply(ctx: Context): void {
     installSkillCatalogHost(scope)
     installAgentInstructionsHost(scope)
     installSessionLineageHost(scope)
+    installSessionDeleteHost(scope)
     installSessionForkHost(scope)
     installUsageStatsHost(scope)
     installMcpManagerHost(scope)

@@ -17,8 +17,10 @@ import {
   outlineReadStateOf,
   outlineRefreshQueue,
   rearmDiscardedOutlines,
+  shouldFollowMapAfterJump,
   toggleMapRightbar,
   userMessagesOf,
+  wheelZoomGesture,
   type MapFlags,
   type SessionEventEntryFace,
   type SessionEventsFace,
@@ -88,6 +90,7 @@ function renderCanvas(
     foldRuns: createFlag(options.foldRuns ?? DEFAULT_FOLD_RUNS),
     expandedRuns: createFlag(new Set<string>()),
     hideSubagents: createFlag(false),
+    hideArchived: createFlag(false),
   }
   const runtime: SessionMapRuntime = {
     sidebarRight: () => { throw new Error('right column is not part of this render') },
@@ -406,5 +409,59 @@ describe('lineage scan', () => {
     const byId = { a: row('a'), b: row('b') }
 
     expect(lineageScanSessionIds('current', 'ghost', ['a', 'b'], byId, [], false)).toEqual(['a', 'b'])
+  })
+})
+
+describe('right-column follow on jump', () => {
+  /** Runtime whose right column is currently drawing the map. */
+  const mapRuntime: SessionMapRuntime = {
+    sidebarRight: () => ({
+      openTab: () => {},
+      active: () => ({ kind: MAP_KIND, id: 'map-tab' }),
+      close: () => {},
+      isExpanded: () => true,
+    } satisfies SidebarRightFace),
+    openSession: () => {},
+  }
+
+  it('keeps the right-column seat following', () => {
+    expect(shouldFollowMapAfterJump(mapRuntime, true)).toBe(true)
+  })
+
+  it('never follows from the floating or full-page seat', () => {
+    expect(shouldFollowMapAfterJump(mapRuntime, false)).toBe(false)
+  })
+
+  it('does not follow when the right column is not drawing the map', () => {
+    const runtime: SessionMapRuntime = {
+      sidebarRight: () => ({
+        openTab: () => {},
+        active: () => undefined,
+        close: () => {},
+      } satisfies SidebarRightFace),
+      openSession: () => {},
+    }
+    expect(shouldFollowMapAfterJump(runtime, true)).toBe(false)
+  })
+})
+
+describe('wheel gesture preference', () => {
+  const plain = { shiftKey: false, ctrlKey: false, metaKey: false }
+  const shift = { shiftKey: true, ctrlKey: false, metaKey: false }
+  const ctrl = { shiftKey: false, ctrlKey: true, metaKey: false }
+
+  it('pans on a plain wheel by default and zooms with ctrl', () => {
+    expect(wheelZoomGesture('pan', plain)).toBe(false)
+    expect(wheelZoomGesture('pan', ctrl)).toBe(true)
+  })
+
+  it('zooms on a plain wheel in zoom mode', () => {
+    expect(wheelZoomGesture('zoom', plain)).toBe(true)
+    expect(wheelZoomGesture('zoom', ctrl)).toBe(true)
+  })
+
+  it('keeps Shift+wheel as horizontal panning in both modes', () => {
+    expect(wheelZoomGesture('pan', shift)).toBe(false)
+    expect(wheelZoomGesture('zoom', shift)).toBe(false)
   })
 })

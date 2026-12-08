@@ -28,9 +28,21 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createGitBranchBadge, type GitBranchRuntime } from './branch'
 import { CSS } from './css'
-import { MAP_KIND, MAP_TYPE_ID, OVERVIEW_KIND, OVERVIEW_TYPE_ID } from './constants'
+import {
+  DEFAULT_PIN_MAP,
+  MAP_KIND,
+  MAP_TYPE_ID,
+  OVERVIEW_KIND,
+  OVERVIEW_TYPE_ID,
+  PIN_MAP_EVENT,
+  PIN_MAP_KEY,
+} from './constants'
 import { installForkRecorder } from './fork-recorder'
+import { refreshSessionForks } from './forks'
 import { createFlag } from './flags'
+import { createFloatingMap, FLOAT_MAP_ID } from './floating'
+import { FLOAT_MODE_EVENT, loadFloatMode, loadSidebarButton, SIDEBAR_BUTTON_EVENT } from './prefs'
+import { createMainMapPanel, createSidebarMapButton, SIDEBAR_MAP_ID } from './sidebar-button'
 import { createAgentInstructionsRuntime, createAgentInstructionsTab } from '../agent-instructions/client'
 import { createMcpManagerRuntime, createMcpManagerTab } from '../mcp-manager/client'
 import { installBtw } from '../btw'
@@ -40,6 +52,7 @@ import { installQuoteToChat } from '../quote-to-chat'
 import { createSkillCatalogRuntime, createSkillCatalogSettings } from '../skill-catalog/client'
 import { createSessionSkillRuntime, createSessionSkillsTab } from '../skill-catalog/session-tab'
 import { createUsageStatsRuntime, createUsageStatsSettings } from '../usage-stats/client'
+import { SessionMapSettings } from './settings'
 import {
   createTypeClaimer,
   lookup,
@@ -74,6 +87,12 @@ interface UiWorkspaceService {
 /** Session Controller navigation, the fallback when the Workspace UI is absent. */
 interface SessionsService {
   open(sessionId: string): void
+}
+
+/** Workspace archive commands, as far as the map's session menu needs. */
+interface WorkspaceSessionService {
+  archiveSession(sessionId: string, options?: { readonly stopActivity?: boolean }): Promise<void>
+  unarchiveSession(sessionId: string): Promise<void>
 }
 
 /**
@@ -116,6 +135,90 @@ function conversationViewsEnabled(): boolean {
 }
 
 /**
+ * Read this browser's pinned-map preference.
+ * @returns true when the right column should keep the map across Session switches.
+ */
+function pinnedMapEnabled(): boolean {
+  // The floating panel is root-scoped and already survives every Session
+  // switch. Forcing the right column open as well would only draw a second,
+  // session-bound copy that *does* get rebuilt.
+  if (loadFloatMode()) return false
+  if (typeof localStorage === 'undefined') return DEFAULT_PIN_MAP
+  try {
+    const raw = localStorage.getItem(PIN_MAP_KEY)
+    if (raw === null) return DEFAULT_PIN_MAP
+    return raw !== 'false'
+  } catch {
+    return DEFAULT_PIN_MAP
+  }
+}
+
+/**
+ * Keep the map in the right column while the conversation switches Sessions.
+ *
+ * The right column owns a layout store per Session, so a new selection starts
+ * with that Session's own tabs and the map disappears before the target's store
+ * is adopted. Observe the on-screen Session and re-open the map page in the new
+ * store, waiting two frames for adoption and retrying briefly. Pinning is a
+ * browser preference, not a per-Session one: unchecking it leaves the column
+ * alone from then on.
+ * @param ctx - browser root context carrying the right-column service.
+ */
+function installPinnedMap(ctx: Context): void {
+  ctx.inject(['sidebarRight'], (scope) => {
+    const sidebarRight = lookup<SidebarRightFace>(scope, 'sidebarRight')
+    if (sidebarRight === undefined || sidebarRight.mounted === undefined) return
+    const mounted = sidebarRight.mounted
+    scope.effect(() => {
+      let disposed = false
+      let frame: number | undefined
+      let attempts = 0
+      const cancel = (): void => {
+        if (frame === undefined) return
+        window.cancelAnimationFrame(frame)
+        frame = undefined
+      }
+      const ensure = (): void => {
+        frame = undefined
+        if (disposed || !pinnedMapEnabled()) return
+        attempts += 1
+        try {
+          if (sidebarRight.active()?.kind === MAP_KIND && sidebarRight.isExpanded?.() !== false) return
+          if (mounted.get() === undefined) return
+          sidebarRight.openTab(MAP_KIND)
+        } catch {
+          // The target Session's store has not been minted yet; retry.
+        }
+        if (attempts < 90) frame = window.requestAnimationFrame(ensure)
+      }
+      const schedule = (): void => {
+        attempts = 0
+        cancel()
+        // First frame: the selection commit. Second frame: the new store's
+        // adoption, after which openTab lands in the target Session.
+        frame = window.requestAnimationFrame(() => {
+          frame = window.requestAnimationFrame(ensure)
+        })
+      }
+      const unsubscribe = mounted.subscribe(schedule)
+      const onPreference = (): void => { schedule() }
+      window.addEventListener(PIN_MAP_EVENT, onPreference)
+      window.addEventListener(FLOAT_MODE_EVENT, onPreference)
+      window.addEventListener('storage', onPreference)
+      schedule()
+      return () => {
+        disposed = true
+        cancel()
+        unsubscribe()
+        window.removeEventListener(PIN_MAP_EVENT, onPreference)
+        window.removeEventListener(FLOAT_MODE_EVENT, onPreference)
+        window.removeEventListener('storage', onPreference)
+      }
+    }, 'session-map: pinned map')
+  })
+}
+
+/**
  * Client plugin body: inject the stylesheet, build the three bodies over one set
  * of plugin-run switches, and register every seat and tab type.
  * @param ctx - browser root context carrying the slot registry.
@@ -123,6 +226,11 @@ function conversationViewsEnabled(): boolean {
 export function apply(ctx: Context): void {
   const slots = lookup<SlotsService>(ctx, 'slots')
   if (slots === undefined) return
+
+  // Seed the browser-local fork mirror before the directory paints: the
+  // sidebar's branch filter reads it synchronously and never waits for the map
+  // to open. A failed read leaves the previous mirror in place.
+  void refreshSessionForks()
 
   // The Git tool window is a global main-panel entry, not conversation chrome:
   // it owns its own workspace picker and sidebar icon.
@@ -165,6 +273,9 @@ export function apply(ctx: Context): void {
   const foldRunsFlag = createFlag(DEFAULT_FOLD_RUNS)
   const expandedRunsFlag = createFlag(new Set<string>())
   const hideSubagentsFlag = createFlag(true)
+  // Archived Sessions stay visible (grey) by default: archiving is a directory
+  // grouping action. The toolbar switch is for a reader who wants them gone.
+  const hideArchivedFlag = createFlag(false)
 
   const flags: MapFlags = {
     scope: scopeFlag,
@@ -172,6 +283,7 @@ export function apply(ctx: Context): void {
     foldRuns: foldRunsFlag,
     expandedRuns: expandedRunsFlag,
     hideSubagents: hideSubagentsFlag,
+    hideArchived: hideArchivedFlag,
   }
 
   const runtime: SessionMapRuntime = {
@@ -192,12 +304,69 @@ export function apply(ctx: Context): void {
     // Only the loaded event windows can add steering inputs to the outline;
     // the canvas reads the current Session and its ancestors, then releases.
     sessions: () => lookup<SessionEventsFace>(ctx, 'sessions'),
+    // Archive commands live on the Workspace controller, not the Session one:
+    // archiving only removes a Session from directory grouping surfaces.
+    archiveSession: (sessionId) => {
+      const workspaces = lookup<WorkspaceSessionService>(ctx, 'workspaces')
+      if (workspaces === undefined) return Promise.reject(new Error('工作区归档服务不可用'))
+      return workspaces.archiveSession(sessionId)
+    },
+    unarchiveSession: (sessionId) => {
+      const workspaces = lookup<WorkspaceSessionService>(ctx, 'workspaces')
+      if (workspaces === undefined) return Promise.reject(new Error('工作区归档服务不可用'))
+      return workspaces.unarchiveSession(sessionId)
+    },
   }
 
   const MapLauncher = createMapLauncher(runtime)
   const OverviewTab = createOverviewTab(runtime)
   const SessionMapTab = createMapView(runtime, flags, true)
-  const SidebarMapBody = createMapView(runtime, flags, false)
+  // The right-column body remounts on every Session switch. Keep its transform
+  // in a per-factory cache so opening a Session no longer re-fits/re-centres it.
+  const SidebarMapBody = createMapView(runtime, flags, false, true, true)
+  // The floating and full-page seats must not reopen the right-column map when
+  // a node jumps to another Session; only the right-column seat does that.
+  const FloatingMapBody = createMapView(runtime, flags, false, false)
+  const FloatingMap = createFloatingMap(FloatingMapBody)
+  const MainMapBody = createMapView(runtime, flags, false, false)
+  const MainMapPanel = createMainMapPanel(MainMapBody)
+  const SidebarMapButton = createSidebarMapButton()
+
+  // The optional left-sidebar row selects a real `main` panel, exactly like
+  // the shipped "插件" row. `main` is root-scoped too, so the canvas stays
+  // mounted while the conversation switches Sessions.
+  ctx.effect(() => slots.inject('main', () => slots.register(
+    { name: 'main', key: SIDEBAR_MAP_ID },
+    MainMapPanel,
+  )), 'session-map: main panel')
+
+  ctx.effect(() => slots.inject('sidebar.panellist', () => {
+    let dispose: (() => void) | undefined
+    const sync = (): void => {
+      dispose?.()
+      dispose = undefined
+      if (!loadSidebarButton()) return
+      dispose = slots.register(
+        { name: 'sidebar.panellist', id: SIDEBAR_MAP_ID, order: 38, label: '会话图谱' },
+        SidebarMapButton,
+      )
+    }
+    sync()
+    window.addEventListener(SIDEBAR_BUTTON_EVENT, sync)
+    return () => {
+      window.removeEventListener(SIDEBAR_BUTTON_EVENT, sync)
+      dispose?.()
+    }
+  }), 'session-map: sidebar button')
+
+  // The layout's `shell.overlay` is a root-scoped list owned by AppFrame, so
+  // this entry is mounted once for the page. The canvas inside it keeps its
+  // component identity (and therefore its zoom/pan) across Session switches;
+  // only the Session list data it reads changes.
+  ctx.effect(() => slots.inject('shell.overlay', () => slots.register(
+    { name: 'shell.overlay', id: FLOAT_MAP_ID, order: 30 },
+    FloatingMap,
+  )), 'session-map: floating overlay')
 
   ctx.effect(() => slots.inject('conversation.session.header.utilities', () => slots.register(
     { name: 'conversation.session.header.utilities', id: 'session-map-launcher', order: 40 },
@@ -222,6 +391,14 @@ export function apply(ctx: Context): void {
     { name: 'settings.section', id: 'skills', order: 30, label: '技能' },
     SkillCatalogSettings,
   )), 'skill-catalog: settings section')
+
+  // The map's two behavioural switches are browser preferences, not
+  // conversation chrome, so they live in Settings instead of the canvas
+  // toolbar. Order 35 keeps the page right after the skills manager.
+  ctx.effect(() => slots.inject('settings.section', () => slots.register(
+    { name: 'settings.section', id: 'session-map', order: 35, label: '会话图谱' },
+    SessionMapSettings,
+  )), 'session-map: settings section')
 
   // Usage statistics read every Session log on this machine, so they are a
   // Settings page rather than conversation chrome. Order 40 places them right
@@ -305,6 +482,11 @@ export function apply(ctx: Context): void {
   // call so the map can draw exact fork edges; deduction still covers forks
   // this page never saw.
   ctx.inject(['sessions'], (scope) => { installForkRecorder(scope) })
+
+  // The map is the reader's fixed frame while the conversation changes beneath
+  // it; the keeper lives at plugin scope so it also follows switches made from
+  // the directory, not only the map's own jump action.
+  installPinnedMap(ctx)
 
   // The right column's type registry belongs to another package whose own
   // injections are wider, so its apply can land after this one. Reading the

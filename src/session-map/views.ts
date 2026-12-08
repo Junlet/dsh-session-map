@@ -22,18 +22,22 @@ import {
   MIN_ZOOM,
   NODE_H,
   NODE_W,
+  OPEN_IN_NEW_TAB_EVENT,
   OVERVIEW_KIND,
   PAD,
+  CLOSE_TAB_EVENT,
   RUN_FOLD_MIN,
   WHEEL_LINE,
   WHEEL_ZOOM_BASE,
   WHEEL_ZOOM_MAX_STEP,
   WHEEL_ZOOM_MIN_DELTA,
 } from './constants'
+import { requestSessionDelete, SessionDeleteError } from './delete'
 import {
   buildGraph,
   mainSessionId,
   type GraphNode,
+  type GraphSession,
   type SessionSummary,
   type TreeDirection,
   type TurnMessage,
@@ -43,6 +47,7 @@ import { useFlag, withMember, type Flag } from './flags'
 import { clampNumber, errorText, formatCount, formatMs } from './format'
 import { currentForkParents, refreshSessionForks, subscribeSessionForks } from './forks'
 import { loadSessionCreatedAt } from './lineage'
+import { toggleFloatMap, useDirectoryPrefs, useFloatMode, useWheelMode, type WheelMode } from './prefs'
 
 // The toolbar's keyboard glyph. A dynamic package carries no icon library, so
 // the shape is drawn inline.
@@ -111,6 +116,8 @@ export interface SessionState {
 /** Workspace list state, narrowed to the groups the canvas orders trees by. */
 export interface WorkspaceListState {
   readonly items: readonly WorkspaceGroup[]
+  /** Complete archive set the Workspace Controller publishes, when the host has one. */
+  readonly archivedSessionIds?: readonly string[] | undefined
 }
 
 /** The `sessionStats` projection the Host computes for one Session. */
@@ -159,6 +166,14 @@ export interface SidebarRightFace {
    * screen". Absent in older hosts, where the previous behaviour is kept.
    */
   isExpanded?(): boolean
+  /**
+   * The Session the right column is bound to, changing before its new store is
+   * adopted. The pin keeper subscribes here; older hosts simply omit it.
+   */
+  readonly mounted?: {
+    get(): string | undefined
+    subscribe(listener: () => void): () => void
+  }
 }
 
 /** One loaded Session event row, narrowed to what the canvas reads. */
@@ -190,12 +205,48 @@ export interface SessionEventSourceFace {
   subscribe(listener: () => void): () => void
 }
 
+/** One prompt acceptance result, narrowed to the fields the composer reads. */
+export interface SessionPromptResult {
+  readonly ok: boolean
+  readonly error?: { readonly message?: string | undefined } | undefined
+}
+
+/** The Session write verbs the composer and the branch action call. */
+export interface SessionWriteFace {
+  prompt(
+    content: readonly { readonly type: 'text'; readonly text: string }[],
+    mode: 'queue' | 'steer',
+  ): Promise<SessionPromptResult>
+  readonly sessionId?: string | undefined
+}
+
 /** The client Session Controller operations the canvas calls. */
 export interface SessionEventsFace {
   retain(id: string, options: { readonly source: string }): {
-    readonly binding: { readonly eventSource: SessionEventSourceFace }
+    readonly binding: {
+      readonly eventSource: SessionEventSourceFace
+      readonly session?: SessionWriteFace | undefined
+    }
+    readonly ready?: Promise<unknown> | undefined
     release(): void
   }
+  /**
+   * Borrow an already-live binding without extending its lifetime.
+   * @param id - the Session to read.
+   * @returns the live binding, or `undefined` when nothing retains it.
+   */
+  binding?(id: string): { readonly session?: SessionWriteFace | undefined } | undefined
+  /**
+   * Fork a Session at an exact inclusive event seq (or its latest completed
+   * turn when omitted).
+   * @param options - source Session and optional cut.
+   * @returns the new child Session id.
+   */
+  fork?(options: {
+    readonly sessionId: string
+    readonly atSeq?: number
+    readonly increaseTitle?: boolean
+  }): Promise<string>
   /**
    * Read one Session's complete projections, including the summary-excluded
    * keys such as `turnOutline`, without opening its conversation.
@@ -206,6 +257,12 @@ export interface SessionEventsFace {
    * @returns completion of the shared read.
    */
   refreshProjections?(sessionId: string): Promise<void>
+  /**
+   * Re-pull the Session list from the Host after a permanent deletion, so the
+   * removed id leaves every canvas and directory row at once.
+   * @returns completion of the baseline pull.
+   */
+  refresh?(): Promise<void>
 }
 
 /**
@@ -231,6 +288,16 @@ export interface SessionMapRuntime {
    * @returns the service, or `undefined` when absent.
    */
   sessions?(): SessionEventsFace | undefined
+  /**
+   * Archive one Session from the Workspace grouping surfaces.
+   * @param sessionId - the Session to archive.
+   */
+  archiveSession?(sessionId: string): Promise<void>
+  /**
+   * Unarchive one Session so the directory lists it again.
+   * @param sessionId - the Session to restore.
+   */
+  unarchiveSession?(sessionId: string): Promise<void>
 }
 
 /** The overview's read of one Session. */
@@ -301,6 +368,7 @@ export interface MapFlags {
   readonly foldRuns: Flag<boolean>
   readonly expandedRuns: Flag<Set<string>>
   readonly hideSubagents: Flag<boolean>
+  readonly hideArchived: Flag<boolean>
 }
 
 /**
@@ -759,9 +827,12 @@ export function toggleMapRightbar(runtime: SessionMapRuntime): MapToggleResult {
  * and the header's tab button calls selectView(id) unconditionally. A View also
  * cannot read the previously selected id (that lives in ui-conversation's
  * private store), so it cannot bounce back precisely. A header utility is a
- * real button and leaves the View selection alone. It toggles instead of only
- * opening: the active tab plus the column's expanded state say whether the map
- * is on screen, without any extra state.
+ * real button and leaves the View selection alone.
+ *
+ * With the floating mode on (the shipped default) the button toggles the
+ * frame-level overlay: that panel is root-scoped, so a Session switch keeps the
+ * canvas mounted and keeps its zoom/pan. With the mode off it keeps the old
+ * right-column toggle.
  * @param runtime - the plugin's live service accessors.
  * @returns the registered header utility component.
  */
@@ -770,14 +841,16 @@ export function createMapLauncher(runtime: SessionMapRuntime): () => React.React
     // A rejected toggle used to reach only the console, which reads as a dead
     // button; the reason is shown beside it instead.
     const [error, setError] = React.useState<string | null>(null)
+    const [floatMode] = useFloatMode()
     const onClick = (): void => {
       try {
-        toggleMapRightbar(runtime)
+        if (floatMode) toggleFloatMap()
+        else toggleMapRightbar(runtime)
         setError(null)
       } catch (cause) {
         const message = errorText(cause)
         // console.error lines are mirrored into this Run's diagnostics.
-        console.error('会话图谱：切换右侧栏失败', message)
+        console.error('会话图谱：切换图谱失败', message)
         setError(message)
       }
     }
@@ -789,7 +862,9 @@ export function createMapLauncher(runtime: SessionMapRuntime): () => React.React
         {
           type: 'button',
           className: 'dsm-launch',
-          title: '在右侧栏打开或关闭会话图谱',
+          title: floatMode
+            ? '打开或关闭悬浮会话图谱（跨会话保持视角）'
+            : '在右侧栏打开或关闭会话图谱',
           onClick,
         },
         '会话图谱',
@@ -884,6 +959,48 @@ function sessionTagLabel(title: string, ordinal: number): string {
 /** Stable empty creation-time map: one identity keeps the graph memo from moving. */
 const EMPTY_CREATED_AT: Readonly<Record<string, number>> = {}
 
+/** Stable empty archive list, for hosts that publish no Workspace archive set. */
+const EMPTY_ARCHIVED: readonly string[] = []
+
+/** Browser-local key holding the node ids the reader marked as important. */
+const IMPORTANT_NODES_KEY = 'dsh.session-map.importantNodes'
+
+/**
+ * Read the important-node set this browser recorded.
+ *
+ * The value is user data living in one browser, so a missing, foreign, or
+ * malformed entry degrades to "nothing marked" instead of breaking the canvas.
+ * @returns the marked node ids.
+ */
+function loadImportantNodes(): ReadonlySet<string> {
+  if (typeof localStorage === 'undefined') return new Set<string>()
+  try {
+    const raw = localStorage.getItem(IMPORTANT_NODES_KEY)
+    if (raw === null) return new Set<string>()
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return new Set<string>()
+    return new Set(parsed.filter((id): id is string => typeof id === 'string' && id !== ''))
+  } catch {
+    return new Set<string>()
+  }
+}
+
+/**
+ * Persist the important-node set; storage can be denied, which only costs the
+ * marks on the next page.
+ * @param nodes - the marked node ids.
+ */
+function storeImportantNodes(nodes: ReadonlySet<string>): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(IMPORTANT_NODES_KEY, JSON.stringify([...nodes]))
+  } catch {
+    // Private mode or blocked site data: the marks still hold for this page.
+  }
+}
+
+/** Browser-local key shared with the sidebar plugin's branch-row filter. */
+
 /**
  * Read the Host's per-Session creation times once per page.
  *
@@ -925,19 +1042,58 @@ function useSessionForks(idsKey: string): Readonly<Record<string, string>> {
 }
 
 /**
- * Build one canvas body. One implementation, two seats; `showRightbarButton`
- * only hides the explicit "在右侧栏打开" control where the View already IS the
+ * Whether a jump from this canvas should reopen the map in the next Session's
  * right column.
+ *
+ * Only the right-column (and historic conversation-tab) seats own that column;
+ * the floating overlay and the sidebar's full-page panel must leave it alone,
+ * or jumping from them silently opens a second map on the right.
+ * @param runtime - the plugin's live service accessors.
+ * @param seatFollows - whether this canvas owns the right-column follow.
+ * @returns true when the follow should run.
+ */
+export function shouldFollowMapAfterJump(runtime: SessionMapRuntime, seatFollows: boolean): boolean {
+  return seatFollows && sidebarShowsMap(runtime)
+}
+
+/**
+ * Decide what a wheel gesture means in the canvas.
+ * @param mode - the reader's wheel preference.
+ * @param modifiers - the gesture's modifier keys.
+ * @returns true when the gesture should zoom rather than pan.
+ */
+export function wheelZoomGesture(
+  mode: WheelMode,
+  modifiers: { readonly shiftKey: boolean; readonly ctrlKey: boolean; readonly metaKey: boolean },
+): boolean {
+  return mode === 'zoom' ? !modifiers.shiftKey : modifiers.ctrlKey || modifiers.metaKey
+}
+
+/**
+ * Build one canvas body. One implementation, four seats; `showRightbarButton`
+ * only hides the explicit "在右侧栏打开" control where the View already IS the
+ * right column. `followOnJump` keeps jumps from the floating/full-page seats
+ * from opening the right column.
  * @param runtime - the plugin's live service accessors.
  * @param flags - the switches and per-run fold sets the plugin run owns.
  * @param showRightbarButton - whether to offer the "open in the right column" control.
+ * @param followOnJump - whether this seat owns the right-column follow.
+ * @param persistView - keep the transform across Session remounts (right column).
  * @returns the registered canvas component.
  */
 export function createMapView(
   runtime: SessionMapRuntime,
   flags: MapFlags,
   showRightbarButton: boolean,
+  followOnJump = true,
+  persistView = false,
 ): (props: SessionViewProps) => React.ReactElement {
+  // Right-column entry bodies are Session-scoped and remount on every switch.
+  // This per-factory cache lets that one seat open where the reader left it,
+  // instead of running the first-paint fit/centre again. Other seats get their
+  // own factory and an empty cache, so their behaviour is unchanged.
+  const viewCache: { current?: ViewState } = {}
+
   function SessionMapView(props: SessionViewProps): React.ReactElement {
     const byId = props.useSessions(state => state.byId)
     const ids = props.useSessions(state => state.ids)
@@ -945,6 +1101,8 @@ export function createMapView(
     const current = props.useSessions(state => foregroundSessionId(state, props.sessionId))
     const projectionsBySession = props.useSessions(state => state.projectionsBySession)
     const workspaces = props.useWorkspaces(state => state.items)
+    const archivedSessionIds = props.useWorkspaces(state => state.archivedSessionIds ?? EMPTY_ARCHIVED)
+    const archivedSet = React.useMemo(() => new Set(archivedSessionIds), [archivedSessionIds])
     const createdAtById = useSessionCreatedAt()
     const forkParents = useSessionForks(idsKey)
 
@@ -953,15 +1111,49 @@ export function createMapView(
     const [foldRuns, setFoldRuns] = useFlag(flags.foldRuns)
     const [expandedRuns, setExpandedRuns] = useFlag(flags.expandedRuns)
     const [hideSubagents, setHideSubagents] = useFlag(flags.hideSubagents)
-    const [view, setView] = React.useState<ViewState>({ zoom: BASE_ZOOM, x: PAD, y: PAD })
+    const [hideArchived, setHideArchived] = useFlag(flags.hideArchived)
+    const [view, setView] = React.useState<ViewState>(() => (
+      persistView && viewCache.current !== undefined
+        ? viewCache.current
+        : { zoom: BASE_ZOOM, x: PAD, y: PAD }
+    ))
     const [drag, setDrag] = React.useState<DragState | null>(null)
     const [placed, setPlaced] = React.useState(false)
+    // Remember the placed transform before this fiber is replaced by the next
+    // Session's copy of the same right-column seat.
+    React.useEffect(() => {
+      if (persistView) viewCache.current = view
+    }, [persistView, view])
     const [menuTargetId, setMenuTargetId] = React.useState<string | null>(null)
     const [helpOpen, setHelpOpen] = React.useState(false)
     const [error, setError] = React.useState<string | null>(null)
     const [turnMessages, setTurnMessages] = React.useState<Readonly<Record<string, readonly TurnMessage[]>>>({})
     const [outlineRetry, setOutlineRetry] = React.useState(0)
+    // The important marks are user data, keyed by the node's stable id.
+    const [importantNodes, setImportantNodes] = React.useState<ReadonlySet<string>>(loadImportantNodes)
+    const [directoryPrefs, setDirectoryPrefs] = useDirectoryPrefs()
+    // Read by the canvas' native wheel listener without re-subscribing on a
+    // preference change: the listener is installed once per mount.
+    const [wheelMode] = useWheelMode()
+    const wheelModeRef = React.useRef(wheelMode)
+    wheelModeRef.current = wheelMode
+    // A single click picks the Session the composer talks to; a double click
+    // asks the conversation area to open it, and that navigation resets this.
+    const [selectedSessionId, setSelectedSessionId] = React.useState<string>(
+      () => current ?? props.sessionId,
+    )
+    const [draft, setDraft] = React.useState('')
+    const [sending, setSending] = React.useState(false)
+    const [forking, setForking] = React.useState(false)
+    const composerInputRef = React.useRef<HTMLTextAreaElement>(null)
+    React.useEffect(() => {
+      setSelectedSessionId(current ?? props.sessionId)
+    }, [current, props.sessionId])
     const panelRef = React.useRef<HTMLDivElement | null>(null)
+    // Cancels a pending turn-scroll if this canvas unmounts mid-jump, so a
+    // quick Session switch cannot scroll an unrelated conversation.
+    const jumpTokenRef = React.useRef(0)
+    React.useEffect(() => () => { jumpTokenRef.current += 1 }, [])
     // Session ids whose outline read this mount already asked for, so a read
     // that cannot produce the key is not retried on every render.
     const outlineRequested = React.useRef(new Set<string>())
@@ -1044,8 +1236,15 @@ export function createMapView(
     // rate; the inputs are all stable references between changes (selector
     // snapshots, and the Sets this plugin replaces rather than mutates).
     const scopeSessionId = scope === 'current' ? current : undefined
+    // Stable identity: the graph memo must not rebuild on every render, and a
+    // fresh filtered array would defeat it. Archived ids are only dropped when
+    // the toolbar switch asks for it; otherwise they stay drawn (and grey).
+    const visibleIds = React.useMemo(
+      () => (hideArchived ? ids.filter(id => !archivedSet.has(id)) : ids),
+      [ids, hideArchived, archivedSet],
+    )
     const graph = React.useMemo(() => buildGraph(
-      ids,
+      visibleIds,
       byId,
       workspaces,
       hideSubagents,
@@ -1056,7 +1255,8 @@ export function createMapView(
       turnMessages,
       createdAtById,
       forkParents,
-    ), [ids, byId, workspaces, hideSubagents, foldRuns, expandedRuns, scopeSessionId, direction, turnMessages, createdAtById, forkParents])
+      archivedSet,
+    ), [visibleIds, byId, workspaces, hideSubagents, foldRuns, expandedRuns, scopeSessionId, direction, turnMessages, createdAtById, forkParents, archivedSet])
 
     // The projection read is an optional controller capability. Current builds
     // publish the Session list as a summary that omits `turnOutline` (the unit
@@ -1078,7 +1278,7 @@ export function createMapView(
     const scanIds = lineageScanSessionIds(
       scope,
       current ?? props.sessionId,
-      ids,
+      visibleIds,
       byId,
       workspaces,
       hideSubagents,
@@ -1188,25 +1388,22 @@ export function createMapView(
     // exactly once, and keyed on the values so a toggle made in the other seat
     // re-places this one too.
     // Both placement effects run in the layout phase, before the browser paints.
-    // The View is session-scoped, so switching Session remounts it and the
-    // transform starts over at its initial value; a post-paint correction would
-    // show that first frame — the graph's top-left corner at the baseline zoom —
-    // before snapping to the placed one.
-    React.useLayoutEffect(() => { setPlaced(false) }, [foldRuns, hideSubagents, scope, direction])
+    // The right-column seat is session-scoped and remounts on a switch, but its
+    // `persistView` cache now supplies the transform, so this placement only
+    // runs the first time that seat is opened. Other seats keep the old behavior.
+    React.useLayoutEffect(() => {
+      if (persistView) return
+      setPlaced(false)
+    }, [foldRuns, hideSubagents, hideArchived, scope, direction, persistView])
 
     React.useLayoutEffect(() => {
-      if (placed || graph.nodes.length === 0) return
+      if (placed || (persistView && viewCache.current !== undefined) || graph.nodes.length === 0) return
       setPlaced(true)
-      const size = panelSize()
-      const scale = Math.min(
-        (size.width - PAD * 2) / Math.max(graph.width, 1),
-        (size.height - PAD * 2) / Math.max(graph.height, 1),
-      )
-      // Show the whole graph only while it is still readable at the baseline; a
-      // narrow column (the right sidebar) would otherwise shrink it to
-      // unreadable type, so there it opens on the current Session instead.
-      if (scale >= BASE_ZOOM) fit()
-      else focusCurrent()
+      // Every seat opens on the whole map, whatever its width: the right
+      // column, the floating window, the sidebar page and the conversation
+      // tab all start from the same fit-to-window transform. The reader can
+      // still zoom in or press 定位当前 for a closer look.
+      fit()
     })
 
     React.useEffect(() => {
@@ -1214,15 +1411,17 @@ export function createMapView(
       if (element === null) return undefined
       // React registers `onWheel` on its root container as a PASSIVE listener,
       // where preventDefault() is ignored. This panel is not a scroll container,
-      // so it owns the wheel outright: plain wheel pans the canvas, shifted
-      // wheel pans it sideways, ctrl (or cmd) zooms.
+      // so it owns the wheel outright. In the shipped "pan" mode a plain wheel
+      // moves the canvas vertically and ctrl (or cmd) zooms; in "zoom" mode a
+      // plain wheel zooms and Shift+wheel still pans sideways. The preference
+      // is read through a ref, so changing Settings needs no re-subscription.
       const onWheel = (event: WheelEvent): void => {
         // One wheel notch is a pixel delta in one browser and a line count in
         // another; normalise before using it.
         const unit = event.deltaMode === 1 ? WHEEL_LINE
           : event.deltaMode === 2 ? element.clientHeight : 1
         event.preventDefault()
-        if (event.ctrlKey || event.metaKey) {
+        if (wheelZoomGesture(wheelModeRef.current, event)) {
           const rect = element.getBoundingClientRect()
           const pointerX = event.clientX - rect.left
           const pointerY = event.clientY - rect.top
@@ -1279,6 +1478,355 @@ export function createMapView(
 
     const openRun = (runKey: string): void => {
       setExpandedRuns(withMember(expandedRuns, runKey, true))
+    }
+
+    /**
+     * Toggle one node's important mark and persist the resulting set.
+     * @param nodeId - the node's stable canvas id.
+     */
+    const toggleImportant = (nodeId: string): void => {
+      setImportantNodes((previous) => {
+        const next = new Set(previous)
+        if (next.has(nodeId)) next.delete(nodeId)
+        else next.add(nodeId)
+        storeImportantNodes(next)
+        return next
+      })
+    }
+
+    /**
+     * Open a Session in the conversation area. The map follows into the new
+     * Session when it currently sits in the right column, so the center stays
+     * on the map while the conversation changes.
+     * @param sessionId - the Session to open.
+     */
+    const openSessionFromMap = (sessionId: string): void => {
+      const follows = shouldFollowMapAfterJump(runtime, followOnJump)
+      runtime.openSession(sessionId)
+      if (follows) followMapIntoNextSession(runtime)
+    }
+
+    /**
+     * Ask dsh-tab-bar for a detached tab page. The event is cancelable and
+     * optional: with no listener, or a listener that declines, the Session
+     * opens normally, so the map never depends on that plugin.
+     * @param sessionId - the Session to open in its own tab.
+     */
+    const openInNewTab = (sessionId: string): void => {
+      let handled = false
+      if (typeof window !== 'undefined') {
+        const event = new CustomEvent(OPEN_IN_NEW_TAB_EVENT, {
+          detail: { sessionId },
+          cancelable: true,
+        })
+        handled = !window.dispatchEvent(event)
+      }
+      if (!handled) openSessionFromMap(sessionId)
+    }
+
+    /**
+     * Move a turn's cut to the END of that turn.
+     *
+     * `sessions.fork` copies events up to and including `atSeq`. Cutting at the
+     * turn's `turn/start` leaves the user's input without its answer, and the
+     * child restores that orphaned input as a queued draft — the "待发送" row.
+     * Cutting at the turn's `turn/end` keeps the whole selected turn instead.
+     * @param sessions - the client Session face.
+     * @param sessionId - the Session that owns the turn.
+     * @param startSeq - the turn's `turn/start` seq.
+     * @returns the turn's `turn/end` seq, or the start when it is not loaded.
+     */
+    const turnEndSeq = async (
+      sessions: SessionEventsFace,
+      sessionId: string,
+      startSeq: number,
+    ): Promise<number> => {
+      let reference: ReturnType<SessionEventsFace['retain']> | undefined
+      try {
+        reference = sessions.retain(sessionId, { source: 'dsh-session-map' })
+        await reference.ready
+        let end: number | undefined
+        for (const entry of reference.binding.eventSource.getSnapshot().entries) {
+          if (entry.type !== 'event' || entry.event === undefined) continue
+          if (entry.event.type !== 'turn/end') continue
+          if (entry.event.seq > startSeq && (end === undefined || entry.event.seq < end)) end = entry.event.seq
+        }
+        return end ?? startSeq
+      } catch {
+        return startSeq
+      } finally {
+        reference?.release()
+      }
+    }
+
+    /**
+     * Open the Session a node belongs to (in the current tab) and bring the
+     * conversation to the turn that node represents.
+     *
+     * The conversation has no public "jump to turn" verb, so the scroll targets
+     * the chat anchor rows the conversation renders: the row whose text carries
+     * this turn's prompt, falling back to the turn's ordinal. A short outline
+     * pulse marks the landing.
+     * @param node - the node that was double-clicked.
+     */
+    const jumpToNode = (node: GraphNode): void => {
+      const open = current ?? props.sessionId
+      if (node.sessionId !== open) {
+        openSessionFromMap(node.sessionId)
+      }
+      if (node.turn === null) return
+      const turn = node.turn
+      const prompt = node.prompt.trim()
+      const token = ++jumpTokenRef.current
+      let attempts = 0
+      const scroll = (): void => {
+        if (token !== jumpTokenRef.current) return
+        attempts += 1
+        const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-chat-anchor-key]'))
+        if (rows.length === 0) {
+          if (attempts < 40) window.setTimeout(scroll, 150)
+          return
+        }
+        const normalize = (value: string): string => value.replace(/\s+/g, ' ').trim()
+        const needle = normalize(prompt).slice(0, 40)
+        let hit: HTMLElement | undefined
+        if (needle !== '') {
+          hit = rows.find(row => normalize(row.textContent ?? '').includes(needle))
+        }
+        // A long conversation loads its history in pages: an old turn has no
+        // anchor row until the earlier pages are pulled in. Page them in and
+        // retry, exactly like the conversation's own turn rail does.
+        if (hit === undefined && needle !== '' && attempts < 20) {
+          const scrollport = document.querySelector('[data-conversation-scroll]')
+          const older = scrollport === null
+            ? undefined
+            : Array.from(scrollport.querySelectorAll<HTMLButtonElement>('button')).find(button =>
+              !button.disabled && /加载|更早|older/i.test((button.textContent ?? '').trim()))
+          if (older !== undefined) {
+            older.click()
+            window.setTimeout(scroll, 450)
+            return
+          }
+        }
+        if (hit === undefined) hit = rows[Math.min(turn - 1, rows.length - 1)]
+        if (hit === undefined) return
+        hit.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        hit.style.outline = '2px solid var(--dsw-alias-brand-primary, #4f8cff)'
+        hit.style.outlineOffset = '4px'
+        window.setTimeout(() => {
+          hit.style.outline = ''
+          hit.style.outlineOffset = ''
+        }, 1600)
+      }
+      window.setTimeout(scroll, 120)
+    }
+
+    /**
+     * Fork a new Session from one node and switch to it.
+     *
+     * A turn node carries its `turn/start` seq, so the child inherits exactly
+     * the prefix up to that prompt; a head chip has no turn and forks at the
+     * source Session's latest completed turn instead.
+     * @param node - the node the action was opened on.
+     */
+    const forkAtNode = (node: GraphNode): void => {
+      if (forking) return
+      const sessions = runtime.sessions?.()
+      if (sessions === undefined || typeof sessions.fork !== 'function') {
+        setError('当前环境不支持开新分支')
+        return
+      }
+      setForking(true)
+      setError(null)
+      void (async () => {
+        try {
+          const atSeq = node.seq === undefined
+            ? undefined
+            : await turnEndSeq(sessions, node.sessionId, node.seq)
+          const childId = await sessions.fork!({
+            sessionId: node.sessionId,
+            ...(atSeq === undefined ? {} : { atSeq }),
+            increaseTitle: true,
+          })
+          // Sampled before the switch, like a jump: the answer is about the
+          // Session being left, not the one being navigated to.
+          const follows = shouldFollowMapAfterJump(runtime, followOnJump)
+          runtime.openSession(childId)
+          if (follows) followMapIntoNextSession(runtime)
+        } catch (cause) {
+          const message = errorText(cause)
+          console.error('会话图谱：开新分支失败', message)
+          setError('开新分支失败：' + message)
+        } finally {
+          setForking(false)
+        }
+      })()
+    }
+
+    /**
+     * Send the composer's text into the current Session and clear it once the
+     * Host accepts the prompt. The conversation's own composer is untouched.
+     */
+    const sendPrompt = (): void => {
+      const text = draft.trim()
+      if (text === '' || sending) return
+      const sessions = runtime.sessions?.()
+      if (sessions === undefined) {
+        setError('当前环境不支持发送消息')
+        return
+      }
+      const target = selectedSessionId || current || props.sessionId
+      setSending(true)
+      setError(null)
+      void (async () => {
+        let reference: ReturnType<SessionEventsFace['retain']> | undefined
+        try {
+          let session = sessions.binding?.(target)?.session
+          if (session === undefined) {
+            reference = sessions.retain(target, { source: 'dsh-session-map' })
+            await reference.ready
+            session = reference.binding.session
+          }
+          if (session === undefined) throw new Error('会话尚未绑定')
+          const result = await session.prompt([{ type: 'text', text }], 'queue')
+          if (!result.ok) throw new Error(result.error?.message ?? 'Host 拒绝了这条消息')
+          setDraft('')
+        } catch (cause) {
+          const message = errorText(cause)
+          console.error('会话图谱：发送消息失败', message)
+          setError('发送失败：' + message)
+        } finally {
+          reference?.release()
+          setSending(false)
+        }
+      })()
+    }
+
+    /**
+     * Promote a branch to a directory-visible main conversation, or demote it.
+     * Promotion always unarchives; demotion archives under main-only mode.
+     * @param session - the Session the head node represents.
+     * @param main - true to keep it listed, false to hide it again.
+     */
+    const setSessionMain = (session: GraphSession, main: boolean): void => {
+      const mains = main
+        ? [...directoryPrefs.mains.filter(id => id !== session.id), session.id]
+        : directoryPrefs.mains.filter(id => id !== session.id)
+      setDirectoryPrefs({ ...directoryPrefs, mains })
+      // Hiding/showing is a directory preference, not an archive action:
+      // demoting a branch must never archive it. The single exception is
+      // promoting an archived Session — `sessionVisible` drops archived rows
+      // before the directory filter runs, so promotion must restore it too.
+      if (!main || session.archived !== true) return
+      if (runtime.unarchiveSession === undefined) {
+        setError('工作区归档服务不可用')
+        return
+      }
+      setError(null)
+      void runtime.unarchiveSession(session.id).catch((cause: unknown) => {
+        const message = errorText(cause)
+        console.error('会话图谱：恢复失败', message)
+        setError('恢复失败：' + message)
+      })
+    }
+
+    /**
+     * Archive or restore one Session. Archiving is its own switch: it never
+     * promotes or demotes the directory main-conversation list, so restoring a
+     * branch does not silently make it a main conversation again.
+     * @param session - the Session the head node represents.
+     * @param archived - true to archive, false to restore.
+     */
+    const setSessionArchived = (session: GraphSession, archived: boolean): void => {
+      if ((session.archived === true) === archived) return
+      const action = archived ? runtime.archiveSession : runtime.unarchiveSession
+      if (action === undefined) {
+        setError('工作区归档服务不可用')
+        return
+      }
+      setError(null)
+      void action(session.id).catch((cause: unknown) => {
+        const message = errorText(cause)
+        console.error('会话图谱：更新归档状态失败', message)
+        setError((archived ? '归档失败：' : '取消归档失败：') + message)
+      })
+    }
+
+    /**
+     * Ask dsh-tab-bar to close the page representing one Session. Ignored when
+     * that plugin is absent, and harmless when the Session has no tab.
+     * @param sessionId - the Session whose tab should close.
+     */
+    const closeSessionTab = (sessionId: string): void => {
+      if (typeof window === 'undefined') return
+      window.dispatchEvent(new CustomEvent(CLOSE_TAB_EVENT, { detail: { sessionId } }))
+    }
+
+    /**
+     * Permanently delete one Session after an explicit confirmation. The open
+     * Session is left first so the Host releases its Agent, then the Host route
+     * removes the JSONL artifact and projection cache. Attached refusals are
+     * retried briefly while the conversation view releases the old Session.
+     * @param session - the Session to delete.
+     */
+    const deleteSessionForever = (session: GraphSession): void => {
+      const children = graph.sessions.filter(candidate => candidate.parentSessionId === session.id).length
+      if (typeof window !== 'undefined') {
+        const lines = [
+          '彻底删除「会话' + String(session.ordinal) + ' · ' + sessionTagLabel(session.title, session.ordinal) + '」？',
+          '',
+          '本地对话记录会被永久删除，无法恢复。',
+        ]
+        if (children > 0) lines.push('它的 ' + String(children) + ' 个子分支会变成独立主对话。')
+        if (!window.confirm(lines.join('\n'))) return
+      }
+      setError(null)
+      void (async () => {
+        try {
+          if (session.id === (current ?? props.sessionId)) {
+            // Prefer a live, non-archived neighbour: opening an archived Session
+            // may be refused, which would leave the target attached and the
+            // delete permanently stuck on `attached`.
+            const fallback = graph.sessions.find(candidate => candidate.id !== session.id && candidate.archived !== true)?.id
+              ?? session.parentSessionId
+              ?? graph.sessions.find(candidate => candidate.id !== session.id)?.id
+            if (fallback === undefined) {
+              setError('请先切换到其他会话，再彻底删除当前会话')
+              return
+            }
+            openSessionFromMap(fallback)
+            await new Promise(resolve => setTimeout(resolve, 900))
+          }
+          for (let attempt = 0; ; attempt += 1) {
+            try {
+              await requestSessionDelete(session.id)
+              break
+            } catch (cause: unknown) {
+              if (cause instanceof SessionDeleteError && cause.code === 'attached' && attempt < 9) {
+                // Every retry asks the tab bar to drop the page: the first event
+                // can race the tab bar's own restore, and a detached page keeps
+                // the Host's Agent alive long after the main view moved away.
+                closeSessionTab(session.id)
+                await new Promise(resolve => setTimeout(resolve, 800))
+                continue
+              }
+              throw cause
+            }
+          }
+          if (directoryPrefs.mains.includes(session.id)) {
+            setDirectoryPrefs({
+              ...directoryPrefs,
+              mains: directoryPrefs.mains.filter(id => id !== session.id),
+            })
+          }
+          await runtime.sessions?.()?.refresh?.()
+          setSelectedSessionId(current ?? props.sessionId)
+        } catch (cause: unknown) {
+          const message = errorText(cause)
+          console.error('会话图谱：彻底删除失败', message)
+          setError('彻底删除失败：' + message)
+        }
+      })()
     }
 
     // The global switch starts from every long run closed when it is turned on,
@@ -1373,13 +1921,76 @@ export function createMapView(
         className: 'dsm__menuItem',
         onClick: () => {
           setMenuTargetId(null)
-          // Sampled before the switch: afterwards the same question would be
-          // about the Session being navigated to, not the one being left.
-          const follows = sidebarShowsMap(runtime)
-          runtime.openSession(menuSession.id)
-          if (follows) followMapIntoNextSession(runtime)
+          openSessionFromMap(menuSession.id)
         },
       }, '跳转到该会话')]
+      items.push(React.createElement('button', {
+        key: 'new-tab',
+        type: 'button',
+        className: 'dsm__menuItem',
+        title: '在 dsh-tab-bar 的新标签页里打开；未安装该插件时直接打开会话',
+        onClick: () => {
+          setMenuTargetId(null)
+          openInNewTab(menuSession.id)
+        },
+      }, '用新标签页打开'))
+      items.push(React.createElement('button', {
+        key: 'fork',
+        type: 'button',
+        className: 'dsm__menuItem',
+        disabled: forking,
+        title: menuNode.kind === 'turn'
+          ? '以该轮为切点，从「' + sessionTagLabel(menuSession.title, menuSession.ordinal) + '」开一个新分支'
+          : '从「' + sessionTagLabel(menuSession.title, menuSession.ordinal) + '」的最新进度开一个新分支',
+        onClick: () => {
+          setMenuTargetId(null)
+          forkAtNode(menuNode)
+        },
+      }, forking ? '正在开新分支…' : '从此处开新分支'))
+      const marked = importantNodes.has(menuNode.id)
+      items.push(React.createElement('button', {
+        key: 'important',
+        type: 'button',
+        className: 'dsm__menuItem',
+        onClick: () => {
+          setMenuTargetId(null)
+          toggleImportant(menuNode.id)
+        },
+      }, marked ? '取消重点标记' : '标记为重点'))
+      {
+        const isMain = directoryPrefs.mains.includes(menuNode.sessionId)
+        if (directoryPrefs.mainOnly && menuSession.parentSessionId !== undefined && !menuSession.subagent) {
+          items.push(React.createElement('button', {
+            key: 'main',
+            type: 'button',
+            className: 'dsm__menuItem',
+            onClick: () => {
+              setMenuTargetId(null)
+              setSessionMain(menuSession, !isMain)
+            },
+          }, isMain ? '取消主对话（从目录隐藏）' : '设为主对话（在目录显示）'))
+        }
+        const isArchived = archivedSet.has(menuNode.sessionId)
+        items.push(React.createElement('button', {
+          key: 'archive',
+          type: 'button',
+          className: 'dsm__menuItem',
+          onClick: () => {
+            setMenuTargetId(null)
+            setSessionArchived(menuSession, !isArchived)
+          },
+        }, isArchived ? '取消归档' : '归档会话'))
+        items.push(React.createElement('button', {
+          key: 'delete',
+          type: 'button',
+          className: 'dsm__menuItem dsm__menuItem--danger',
+          title: '删除该会话的本地对话记录，无法恢复',
+          onClick: () => {
+            setMenuTargetId(null)
+            deleteSessionForever(menuSession)
+          },
+        }, '彻底删除…'))
+      }
       items.push(React.createElement('button', {
         key: 'center',
         type: 'button',
@@ -1432,12 +2043,20 @@ export function createMapView(
         ? React.createElement(
           'div',
           { className: 'dsm__helpPanel' },
-          helpRow('滚轮', '上下平移画布'),
+          helpRow('滚轮', wheelMode === 'zoom' ? '缩放画布' : '上下平移画布'),
           helpRow('Shift + 滚轮', '左右平移画布'),
-          helpRow('Ctrl / ⌘ + 滚轮', '缩放'),
+          helpRow('Ctrl / ⌘ + 滚轮', '缩放画布'),
           helpRow('拖动空白处', '平移画布'),
-          helpRow('点击轮次节点', '打开该轮操作菜单'),
-          helpRow('点击会话标签 / 会话头', '打开该会话操作菜单'),
+          helpRow('单击图谱节点', '选中该会话，在底部输入框对话'),
+          helpRow('双击图谱节点', '在当前标签页打开该会话并跳到该次对话'),
+          helpRow('右键图谱节点', '打开该会话的操作菜单'),
+          helpRow('菜单 · 从此处开新分支', '从该轮或该会话分出新分支'),
+          helpRow('菜单 · 标记为重点', '给节点加星标（保存在本机）'),
+          helpRow('设置 · 会话图谱', '配置目录只显示主对话、切换会话时固定图谱'),
+          helpRow('菜单 · 用新标签页打开', '联动 dsh-tab-bar；未安装时直接打开'),
+          helpRow('菜单 · 设为主对话', '让所在分支继续显示在左侧目录'),
+          helpRow('菜单 · 归档会话', '从目录隐藏该会话（图谱里灰显）'),
+          helpRow('菜单 · 彻底删除', '删除本地对话记录，无法恢复'),
           helpRow('点击 +N 条输入', '展开折叠的直链'),
         )
         : null,
@@ -1507,9 +2126,7 @@ export function createMapView(
         'span',
         { className: 'dsm__meta' },
         String(graph.sessionCount) + ' 个会话 · ' + String(graph.turnCount) + ' 个轮次 · '
-        + String(graph.treeCount) + ' 棵树'
-        // The toolbar's own scale: BASE_ZOOM reads as 100%.
-        + ' · ' + String(Math.round(view.zoom / BASE_ZOOM * 100)) + '%',
+        + String(graph.treeCount) + ' 棵树',
       ),
       React.createElement('span', { className: 'dsm__spacer' }),
       showRightbarButton
@@ -1519,62 +2136,95 @@ export function createMapView(
         'span',
         { className: 'dsm__seg', role: 'group', 'aria-label': '画布范围' },
         segmentOption(
-          '当前会话树',
+          '当前',
           scope === 'current',
           '只画当前会话所在的那棵会话树：父链、与它并列的分支，以及它们的后代',
           () => { setScope('current') },
         ),
-        segmentOption('全部会话', scope === 'all', '铺开列表里的全部会话', () => { setScope('all') }),
-      ),
-      React.createElement(
-        'span',
-        { className: 'dsm__seg', role: 'group', 'aria-label': '树的生长方向' },
-        segmentOption(
-          '竖向',
-          direction === 'vertical',
-          '会话树自上而下：子轮次在父轮次下方，分叉在两侧展开',
-          () => { setDirection('vertical') },
-        ),
-        segmentOption('横向', direction === 'horizontal', '会话树自左向右：子轮次在父轮次右侧', () => {
-          setDirection('horizontal')
-        }),
+        segmentOption('全部', scope === 'all', '铺开列表里的全部会话', () => { setScope('all') }),
       ),
       scopeFallback
         ? React.createElement('span', { className: 'dsm__note' }, '当前会话不在列表里，已显示全部会话')
         : null,
       React.createElement(
-        'label',
-        {
-          className: 'dsm__toggle',
-          title: '直链超过 ' + String(RUN_FOLD_MIN) + ' 条输入时折叠中间段；点击画布上的 +N 条输入可展开',
-        },
-        React.createElement('input', {
-          type: 'checkbox',
-          checked: foldRuns,
-          onChange: toggleFoldRuns,
-        }),
-        '折叠长直链',
+        'details',
+        { className: 'dsm__views' },
+        React.createElement('summary', { className: 'dsm__btn dsm__viewsBtn', title: '视图选项' }, '视图 ▾'),
+        React.createElement(
+          'div',
+          { className: 'dsm__viewsPanel' },
+          React.createElement(
+            'span',
+            { className: 'dsm__seg', role: 'group', 'aria-label': '树的生长方向' },
+            segmentOption(
+              '竖向',
+              direction === 'vertical',
+              '会话树自上而下：子轮次在父轮次下方，分叉在两侧展开',
+              () => { setDirection('vertical') },
+            ),
+            segmentOption('横向', direction === 'horizontal', '会话树自左向右：子轮次在父轮次右侧', () => {
+              setDirection('horizontal')
+            }),
+          ),
+          React.createElement(
+            'label',
+            {
+              className: 'dsm__toggle',
+              title: '直链超过 ' + String(RUN_FOLD_MIN) + ' 条输入时折叠中间段；点击画布上的 +N 条输入可展开',
+            },
+            React.createElement('input', {
+              type: 'checkbox',
+              checked: foldRuns,
+              onChange: toggleFoldRuns,
+            }),
+            '折叠长直链',
+          ),
+          React.createElement(
+            'label',
+            { className: 'dsm__toggle' },
+            React.createElement('input', {
+              type: 'checkbox',
+              checked: hideSubagents,
+              onChange: event => { setHideSubagents(event.currentTarget.checked) },
+            }),
+            '隐藏子代理会话',
+          ),
+          React.createElement(
+            'label',
+            { className: 'dsm__toggle', title: '开启后图谱里不再绘制已归档的会话' },
+            React.createElement('input', {
+              type: 'checkbox',
+              checked: hideArchived,
+              onChange: event => { setHideArchived(event.currentTarget.checked) },
+            }),
+            '隐藏已归档会话',
+          ),
+          help,
+        ),
       ),
       React.createElement(
-        'label',
-        { className: 'dsm__toggle' },
-        React.createElement('input', {
-          type: 'checkbox',
-          checked: hideSubagents,
-          onChange: event => { setHideSubagents(event.currentTarget.checked) },
-        }),
-        '隐藏子代理会话',
+        'button',
+        {
+          type: 'button', className: 'dsm__btn dsm__iconBtn', title: '定位当前', 'aria-label': '定位当前', onClick: focusCurrent,
+        },
+        React.createElement('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true' },
+          React.createElement('circle', { cx: 8, cy: 8, r: 4.5, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 }),
+          React.createElement('circle', { cx: 8, cy: 8, r: 1.5, fill: 'currentColor' }),
+          React.createElement('path', { d: 'M8 1v2.2M8 12.8V15M1 8h2.2M12.8 8H15', stroke: 'currentColor', strokeWidth: 1.5 }),
+        ),
       ),
-      React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: () => { zoomBy(1 / 1.25) } }, '−'),
-      React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: () => { zoomBy(1.25) } }, '+'),
-      React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: focusCurrent }, '定位当前'),
-      React.createElement('button', { type: 'button', className: 'dsm__btn', onClick: fit }, '适应窗口'),
-      React.createElement('button', {
-        type: 'button',
-        className: 'dsm__btn',
-        onClick: () => { zoomBy(BASE_ZOOM / view.zoom) },
-      }, '100%'),
-      help,
+      React.createElement(
+        'button',
+        {
+          type: 'button', className: 'dsm__btn dsm__iconBtn', title: '适应窗口', 'aria-label': '适应窗口', onClick: fit,
+        },
+        React.createElement('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true' },
+          React.createElement('path', {
+            d: 'M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4',
+            fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
+          }),
+        ),
+      ),
       outlineNotice,
       error === null ? null : React.createElement('span', { className: 'dsm__error' }, error),
     )
@@ -1606,6 +2256,8 @@ export function createMapView(
             key: edge.key,
             d: edge.d,
             className: EDGE_CLASS[edge.kind],
+            'data-archived': edge.archived === true ? 'true' : 'false',
+            'data-current': edge.sessionId === current ? 'true' : 'false',
           })),
         ),
         graph.captions.map(caption => React.createElement('div', {
@@ -1639,13 +2291,17 @@ export function createMapView(
           const state = session.running ? 'running' : session.completed ? 'completed' : 'idle'
           const isCurrent = node.sessionId === current
           const onCurrentPath = !isCurrent && currentPath.has(node.id)
+          const archived = session.archived === true
+          const important = importantNodes.has(node.id)
+          const isMain = directoryPrefs.mains.includes(node.sessionId)
+          const badges = (isMain ? ' · 主对话' : '') + (archived ? ' · 已归档' : '') + (important ? ' · 重点' : '')
           const hiddenNote = node.hiddenInherited > 0
             ? '继承 ' + String(node.hiddenInherited) + ' 轮（父会话已隐藏）'
             : ''
           const titleLines: string[] = node.kind === 'head'
             ? [
               session.title,
-              '会话' + String(session.ordinal) + ' · ' + status + (session.subagent ? ' · 子代理' : ''),
+              '会话' + String(session.ordinal) + ' · ' + status + (session.subagent ? ' · 子代理' : '') + badges,
               session.outlineMissing ? '轮次投影未加载' : '尚无自己的用户输入',
               hiddenNote,
             ]
@@ -1654,9 +2310,11 @@ export function createMapView(
                 + (node.prompt === '' ? '(无提示预览)' : node.prompt),
               node.response,
               '会话' + String(session.ordinal) + ' · ' + session.title,
-              status + (session.subagent ? ' · 子代理' : ''),
+              status + (session.subagent ? ' · 子代理' : '') + badges,
               node.hiddenInherited > 0 ? hiddenNote : '',
             ]
+          const isSelected = node.sessionId === selectedSessionId
+          titleLines.push('单击：选中并在底部输入对话' + '\n双击：在当前标签页跳到该次对话\n右键：操作菜单')
           const title = titleLines.filter(line => line !== '').join('\n')
           const prompt = node.kind === 'head'
             ? (session.outlineMissing ? '投影未加载' : hiddenNote !== '' ? hiddenNote : '尚无输入')
@@ -1674,6 +2332,9 @@ export function createMapView(
               'data-current': isCurrent ? 'true' : 'false',
               'data-on-current-path': onCurrentPath ? 'true' : 'false',
               'data-subagent': session.subagent ? 'true' : 'false',
+              'data-archived': archived ? 'true' : 'false',
+              'data-important': important ? 'true' : 'false',
+              'data-selected': isSelected ? 'true' : 'false',
               'data-menu': node.id === menuTargetId ? 'true' : 'false',
               className: 'dsm__node',
               style: {
@@ -1683,7 +2344,17 @@ export function createMapView(
                 height: NODE_H + 'px',
               },
               title,
-              onClick: () => { setMenuTargetId(node.id) },
+              onClick: () => {
+                setSelectedSessionId(node.sessionId)
+                setMenuTargetId(null)
+                // Typing should start immediately after picking a conversation.
+                composerInputRef.current?.focus()
+              },
+              onDoubleClick: () => { jumpToNode(node) },
+              onContextMenu: (event: React.MouseEvent<HTMLButtonElement>) => {
+                event.preventDefault()
+                setMenuTargetId(node.id)
+              },
             },
             node.isHead
               ? React.createElement(
@@ -1696,24 +2367,91 @@ export function createMapView(
                     title: '会话' + String(session.ordinal) + ' · ' + session.title,
                   },
                   React.createElement('span', { className: 'dsm__dot', 'data-state': state }),
+                  isMain
+                    ? React.createElement('span', { className: 'dsm__mainBadge', title: '已设为主对话（目录常驻）' }, '主')
+                    : null,
                   React.createElement(
                     'span',
                     { className: 'dsm__tagText' },
                     sessionTagLabel(session.title, session.ordinal),
                   ),
                 ),
+                isCurrent
+                  ? React.createElement('span', { className: 'dsm__currentBadge' }, '当前')
+                  : isSelected
+                    ? React.createElement('span', { className: 'dsm__selectedBadge' }, '已选')
+                    : null,
                 node.kind === 'turn' && hiddenNote !== ''
                   ? React.createElement('span', { className: 'dsm__tagNote' }, String(node.hiddenInherited) + ' 隐藏')
                   : null,
               )
               : null,
-            React.createElement('span', { className: 'dsm__prompt' }, prompt),
+            React.createElement(
+              'span',
+              { className: 'dsm__prompt' },
+              important
+                ? React.createElement('span', { className: 'dsm__starInline', 'aria-hidden': 'true' }, '★')
+                : null,
+              prompt,
+            ),
             node.forkCount > 0
               ? React.createElement('span', { className: 'dsm__branch' }, String(node.forkCount) + ' 分支')
               : null,
           )
         }),
       )
+
+    // A single click chooses the composer's target; the open conversation is
+    // only the default. Archived Sessions stay usable: archiving only removes
+    // them from the directory's grouping surfaces.
+    const composerSessionId = selectedSessionId || current || props.sessionId
+    const composerSession = graph.sessionsById[composerSessionId]
+    const composerTarget = composerSession === undefined
+      ? '当前会话'
+      : '会话' + String(composerSession.ordinal) + ' · ' + sessionTagLabel(composerSession.title, composerSession.ordinal)
+    const composerAway = composerSessionId !== (current ?? props.sessionId)
+    const composer = React.createElement(
+      'div',
+      { className: 'dsm__composer' },
+      React.createElement(
+        'div',
+        { className: 'dsm__composerHead' },
+        React.createElement(
+          'span',
+          { className: 'dsm__composerLabel' },
+          (archivedSet.has(composerSessionId) ? '已归档 · ' : '')
+            + (composerAway ? '发往 · ' : '继续对话 · ')
+            + composerTarget,
+        ),
+        React.createElement('span', { className: 'dsm__composerHint' }, 'Enter 发送 · Shift+Enter 换行'),
+      ),
+      React.createElement(
+        'div',
+        { className: 'dsm__composerRow' },
+        React.createElement('textarea', {
+          className: 'dsm__input',
+          ref: composerInputRef,
+          value: draft,
+          rows: 2,
+          spellCheck: false,
+          disabled: sending,
+          placeholder: composerAway ? '发往所选会话…（双击节点跳到该次对话）' : '在当前会话里输入，继续对话…',
+          onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => { setDraft(event.currentTarget.value) },
+          onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              sendPrompt()
+            }
+          },
+        }),
+        React.createElement('button', {
+          type: 'button',
+          className: 'dsm__btn dsm__send',
+          disabled: sending || draft.trim() === '',
+          onClick: sendPrompt,
+        }, sending ? '发送中…' : '发送'),
+      ),
+    )
 
     return React.createElement(
       'div',
@@ -1731,8 +2469,23 @@ export function createMapView(
           onPointerCancel: onPointerEnd,
         },
         stage,
+        React.createElement(
+          'div',
+          { className: 'dsm__zoom', 'data-dsm-hit': 'zoom' },
+          React.createElement('button', {
+            type: 'button', className: 'dsm__btn', title: '缩小', onClick: () => { zoomBy(1 / 1.25) },
+          }, '−'),
+          React.createElement('button', {
+            type: 'button', className: 'dsm__btn', title: '放大', onClick: () => { zoomBy(1.25) },
+          }, '+'),
+          React.createElement('button', {
+            type: 'button', className: 'dsm__btn dsm__zoomReset', title: '重置为 100%',
+            onClick: () => { zoomBy(BASE_ZOOM / view.zoom) },
+          }, String(Math.round(view.zoom / BASE_ZOOM * 100)) + '%'),
+        ),
         menu,
       ),
+      composer,
     )
   }
   return SessionMapView

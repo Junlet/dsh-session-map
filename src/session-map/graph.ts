@@ -154,6 +154,8 @@ export interface GraphNode {
   /** Session that produced this turn; for a head chip, the Session itself. */
   readonly sessionId: string
   readonly turn: number | null
+  /** The turn's `turn/start` seq, the exact fork boundary the node offers. */
+  readonly seq: number | undefined
   readonly prompt: string
   readonly response: string
   /** Whether the Session tag renders here (first own turn, or the head chip). */
@@ -186,6 +188,8 @@ export interface GraphSession {
   readonly running: boolean
   readonly completed: boolean
   readonly subagent: boolean
+  /** Whether the Workspace archive set holds this Session. */
+  readonly archived?: boolean
   /** Leading turns this Session's log inherited from its parent. */
   readonly inheritedCount: number
   /** Turns this Session's outline reports after that prefix. */
@@ -205,6 +209,10 @@ export interface GraphEdge {
   readonly key: string
   readonly kind: EdgeKind
   readonly d: string
+  /** The Session branch this connector belongs to. */
+  readonly sessionId?: string
+  /** Whether the branch this edge belongs to is archived. */
+  readonly archived?: boolean
 }
 
 /** One folded-run capsule: the plus count that expands a long straight chain. */
@@ -256,6 +264,7 @@ interface SessionPlan {
   readonly title: string
   readonly outline: readonly TurnEntry[]
   readonly outlineMissing: boolean
+  readonly archived: boolean
   readonly directParentId: string | undefined
   /**
    * Whether {@link directParentId} is a copied-prefix link — inferred from the
@@ -283,6 +292,9 @@ interface SessionPlan {
 
 /** The tone palette size; the CSS sheet defines one rule per index. */
 const TONE_COUNT = 8
+
+/** Stable empty archive set, so a caller without archive data reuses one identity. */
+const EMPTY_ARCHIVED: ReadonlySet<string> = new Set<string>()
 
 /**
  * A stable 0..7 tone for one Session id.
@@ -863,6 +875,8 @@ interface FoldPlan {
  * composition or an older Host does not expose them.
  * @param forkParents - exact fork edges the plugin's browser half observed and
  * the Host ledger kept; empty when the Host route is unavailable.
+ * @param archivedSessionIds - Sessions the Workspace archive set holds; their
+ * branches are drawn muted.
  * @returns the positioned graph.
  */
 export function buildGraph(
@@ -877,6 +891,7 @@ export function buildGraph(
   messagesBySession: Readonly<Record<string, readonly TurnMessage[]>> = {},
   createdAtById: Readonly<Record<string, number>> = {},
   forkParents: Readonly<Record<string, string>> = {},
+  archivedSessionIds: ReadonlySet<string> = EMPTY_ARCHIVED,
 ): Graph {
   // Outline reads are shared by the lineage inference (which needs the whole
   // list) and the canvas (which draws the scoped part of it).
@@ -968,6 +983,7 @@ export function buildGraph(
       title: sessionLabel(summary, id),
       outline: outline.entries,
       outlineMissing: outline.missing,
+      archived: archivedSessionIds.has(id),
       directParentId: summary.parentId ?? mappedParentId ?? inferredParentId,
       prefixLinked: mappedParentId !== undefined || inferredParentId !== undefined,
       hostedParent: undefined,
@@ -1102,6 +1118,7 @@ export function buildGraph(
     const makeTurnNode = (
       id: string,
       turn: number,
+      seq: number | undefined,
       prompt: string,
       response: string,
       isHead: boolean,
@@ -1110,6 +1127,7 @@ export function buildGraph(
       kind: 'turn',
       sessionId: plan.id,
       turn,
+      seq,
       prompt,
       response,
       isHead,
@@ -1130,6 +1148,7 @@ export function buildGraph(
         makeTurnNode(
           turnNodeId(plan.id, entry, index),
           entry.turn,
+          entry.seq,
           entry.prompt,
           entry.response,
           index === inheritedCount,
@@ -1139,6 +1158,7 @@ export function buildGraph(
         turnNodes.push(makeTurnNode(
           turnMessageNodeId(plan.id, entry.turn, message.seq, index),
           entry.turn,
+          entry.seq,
           message.text,
           '',
           false,
@@ -1163,6 +1183,7 @@ export function buildGraph(
         kind: 'head',
         sessionId: plan.id,
         turn: null,
+        seq: undefined,
         prompt: '',
         response: '',
         isHead: true,
@@ -1463,7 +1484,13 @@ export function buildGraph(
       const from = visible[index]
       const to = visible[index + 1]
       if (from === undefined || to === undefined) continue
-      edges.push({ key: 'chain:' + from.id + '>' + to.id, kind: 'chain', d: chainPath(axis, from, to) })
+      edges.push({
+        key: 'chain:' + from.id + '>' + to.id,
+        kind: 'chain',
+        d: chainPath(axis, from, to),
+        sessionId: plan.id,
+        ...(plan.archived ? { archived: true } : {}),
+      })
     }
   }
   for (const plan of ordered) {
@@ -1475,6 +1502,8 @@ export function buildGraph(
       key: plan.inboundKind + ':' + parent.id + '>' + head.id,
       kind: plan.inboundKind,
       d: forkPath(axis, parent, head),
+      sessionId: plan.id,
+      ...(plan.archived ? { archived: true } : {}),
     })
   }
 
@@ -1496,6 +1525,7 @@ export function buildGraph(
       running: plan.summary.running === true,
       completed: plan.summary.completed === true,
       subagent: plan.summary.origin === 'subagent',
+      archived: plan.archived,
       inheritedCount: plan.inheritedCount,
       ownCount: plan.ownCount,
       outlineMissing: plan.outlineMissing,

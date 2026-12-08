@@ -120,6 +120,7 @@ export const CSS = `
   min-height: 0;
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
+  container-type: inline-size;
 }
 .dsm__bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .dsm__title { font-size: 15px; font-weight: 600; }
@@ -139,6 +140,43 @@ export const CSS = `
   min-width: 32px;
 }
 .dsm__btn:hover { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+.dsm__iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 7px;
+  min-width: 30px;
+}
+.dsm__zoomReset { min-width: 54px; }
+/* The view switches fold into one popover so a narrow right column keeps its
+   canvas area instead of stacking checkbox rows. */
+.dsm__views { position: relative; display: inline-flex; }
+.dsm__views > summary { list-style: none; cursor: pointer; }
+.dsm__views > summary::-webkit-details-marker { display: none; }
+.dsm__views[open] > summary { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+.dsm__viewsPanel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  min-width: 176px;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+  white-space: nowrap;
+}
+/* A narrow column: drop the title and stats, and tighten the remaining
+   controls so one or two rows of buttons never eat the canvas. */
+@container (max-width: 430px) {
+  .dsm__title, .dsm__meta { display: none; }
+  .dsm__bar { gap: 6px; }
+  .dsm__btn { padding: 4px 8px; }
+}
 .dsm__toggle {
   display: inline-flex;
   align-items: center;
@@ -235,12 +273,38 @@ export const CSS = `
   user-select: none;
 }
 .dsm__panel[data-dragging='true'] { cursor: grabbing; }
+/* Zoom controls float over the canvas' top-right corner instead of taking a
+   toolbar row; they stay clickable above the transformed stage. */
+.dsm__zoom {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 6;
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 88%, transparent);
+  border: 1px solid var(--dsw-alias-border-l2);
+  backdrop-filter: blur(6px);
+}
 .dsm__stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .dsm__svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .dsm__edge { fill: none; stroke: var(--dsw-alias-border-l2); stroke-width: 1.5; }
 .dsm__edge--chain { stroke: var(--dsw-alias-border-l2); }
 .dsm__edge--fork { stroke: var(--dsw-alias-border-l2); }
 .dsm__edge--sub { stroke-dasharray: 4 4; }
+/* An archived branch keeps its place in the tree but reads as history. */
+.dsm__edge[data-archived='true'] { stroke: var(--dsw-alias-border-l1); opacity: 0.55; }
+/* The open branch is the reader's place in the tree: brand-coloured, thicker
+   and softly lit, overriding the archive grey when the open Session is hidden
+   from the directory. */
+.dsm__edge[data-current='true'] {
+  stroke: var(--dsw-alias-brand-primary);
+  stroke-width: 2.2;
+  opacity: 0.95;
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent));
+}
 .dsm__caption {
   position: absolute;
   font-size: 11px;
@@ -278,7 +342,42 @@ export const CSS = `
 .dsm__node[data-current='true'] {
   border-color: var(--dsw-alias-brand-primary);
   border-left-color: var(--dsm-tone, var(--dsw-alias-brand-primary));
-  box-shadow: 0 0 0 1.5px var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, var(--dsw-alias-bg-layer-1));
+  box-shadow:
+    0 0 0 2px var(--dsw-alias-brand-primary),
+    0 0 14px color-mix(in srgb, var(--dsw-alias-brand-primary) 38%, transparent);
+}
+/* The open Session stays accent-coloured even when the directory hides it as
+   a branch; otherwise the archive grey would erase the selection cue. */
+.dsm__node[data-current='true'][data-archived='true'] {
+  filter: none;
+  opacity: 1;
+}
+/* The single-click target for the composer: a lighter ring than the open
+   Session, and a dashed hint that this is where typing will go. */
+.dsm__node[data-selected='true']:not([data-current='true']) {
+  border-color: var(--dsw-alias-brand-primary);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent),
+    0 0 10px color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
+}
+@keyframes dsm-current-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 0 2px var(--dsw-alias-brand-primary),
+      0 0 10px color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px var(--dsw-alias-brand-primary),
+      0 0 18px color-mix(in srgb, var(--dsw-alias-brand-primary) 52%, transparent);
+  }
+}
+.dsm__node[data-current='true'][data-head='true'] {
+  animation: dsm-current-pulse 2.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsm__node[data-current='true'][data-head='true'] { animation: none; }
 }
 /* The inherited prefix of the current Session stays visible as context without
    competing with the Session's own strong ring. */
@@ -332,6 +431,39 @@ export const CSS = `
   font-size: 9px;
   white-space: nowrap;
 }
+.dsm__mainBadge {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, transparent);
+  color: var(--dsw-alias-brand-primary);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.dsm__currentBadge {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-bg-layer-1);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.dsm__selectedBadge {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border: 1px solid var(--dsw-alias-brand-primary);
+  border-radius: 999px;
+  color: var(--dsw-alias-brand-primary);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  white-space: nowrap;
+}
 .dsm__prompt {
   display: block;
   padding-right: 34px;
@@ -363,6 +495,24 @@ export const CSS = `
 .dsm__node[data-tone='5'] { --dsm-tone: #6b8e23; }
 .dsm__node[data-tone='6'] { --dsm-tone: #3f8fa8; }
 .dsm__node[data-tone='7'] { --dsm-tone: #8a6d3b; }
+/* Archived Sessions are history: their whole branch turns light grey while the
+   layout still places them beside the live branches. */
+.dsm__node[data-archived='true'] { filter: grayscale(1); opacity: 0.55; }
+/* An important node keeps its strong ring and earns an amber accent plus a
+   star, so it stays findable while panning. */
+.dsm__node[data-important='true'] {
+  border-color: var(--dsw-alias-state-warn-primary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, transparent);
+}
+.dsm__node[data-important='true'][data-current='true'] {
+  border-color: var(--dsw-alias-state-warn-primary);
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-state-warn-primary);
+}
+.dsm__starInline {
+  color: var(--dsw-alias-state-warn-primary);
+  margin-right: 3px;
+  font-size: 11px;
+}
 /* One folded straight run: the plus count that opens the middle again. It sits
    on the straight chain edge between the run's kept head and tail. */
 .dsm__marker {
@@ -421,6 +571,13 @@ export const CSS = `
   cursor: pointer;
 }
 .dsm__menuItem:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-brand-primary); }
+.dsm__menuItem--danger { color: var(--dsw-alias-state-error-primary); }
+.dsm__menuItem--danger:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+.dsm__menuItem:disabled { opacity: 0.55; cursor: default; color: var(--dsw-alias-label-secondary); }
+.dsm__menuItem:disabled:hover { background: transparent; color: var(--dsw-alias-label-secondary); }
 .dsm__menuNote {
   padding: 2px 8px 4px;
   color: var(--dsw-alias-label-secondary);
@@ -439,4 +596,148 @@ export const CSS = `
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
 }
+/* The map's own composer: it sends into the current Session without leaving the
+   canvas, and says which Session it is talking to. */
+.dsm__composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.dsm__composerHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.dsm__composerLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+}
+.dsm__composerHint {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  opacity: 0.8;
+}
+.dsm__composerRow { display: flex; align-items: flex-end; gap: 8px; }
+.dsm__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  max-height: 120px;
+  resize: vertical;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.dsm__input:focus { outline: none; border-color: var(--dsw-alias-brand-primary); }
+.dsm__input:disabled { opacity: 0.65; }
+.dsm__send { flex: 0 0 auto; }
+.dsm__send:disabled { opacity: 0.5; cursor: default; }
+.dsm__send:disabled:hover { border-color: var(--dsw-alias-border-l2); color: var(--dsw-alias-label-primary); }
+
+/* Frame-level floating map: mounted in the layout's root-scoped overlay slot,
+   so switching Sessions never unmounts the canvas or resets its transform. */
+.dsmFloat {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+  pointer-events: auto;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .32);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+}
+.dsmFloat__head {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1));
+  cursor: move;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.dsmFloat__grip { color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 1; }
+.dsmFloat__title { font-size: 12px; font-weight: 600; }
+.dsmFloat__spacer { flex: 1 1 auto; }
+.dsmFloat__headBtn {
+  position: relative;
+  z-index: 7;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.dsmFloat__headBtn:hover {
+  border-color: var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+.dsmFloat__body { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.dsmFloat__body > .dsm { height: 100%; padding: 10px 12px 12px; gap: 8px; }
+.dsmFloat__body > .dsm .dsm__panel { flex: 1 1 auto; height: auto; min-height: 0; }
+/* Eight resize zones: four edges and four corners. They sit above the header
+   background but below its buttons, so dragging the title still moves the
+   panel while the top/corner zones stay reachable. */
+.dsmFloat__edge { position: absolute; z-index: 5; touch-action: none; }
+.dsmFloat__edge--n { top: 0; left: 12px; right: 12px; height: 6px; cursor: ns-resize; }
+.dsmFloat__edge--s { bottom: 0; left: 12px; right: 12px; height: 8px; cursor: ns-resize; }
+.dsmFloat__edge--e { right: 0; top: 12px; bottom: 12px; width: 8px; cursor: ew-resize; }
+.dsmFloat__edge--w { left: 0; top: 12px; bottom: 12px; width: 8px; cursor: ew-resize; }
+.dsmFloat__edge--ne { right: 0; top: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+.dsmFloat__edge--nw { left: 0; top: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+.dsmFloat__edge--se { right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; }
+.dsmFloat__edge--sw { left: 0; bottom: 0; width: 16px; height: 16px; cursor: nesw-resize; }
+.dsmFloat[data-minimized='true'] .dsmFloat__edge { display: none; }
+.dsmFloat[data-minimized='true'] .dsmFloat__head { border-bottom: 0; }
+.dsmFloat[data-dragging='true'] { box-shadow: 0 20px 56px rgba(0, 0, 0, .42); }
+
+/* Full-page Session map selected from the left sidebar, same shape as the
+   right-column canvas but with the main area's full height. */
+.dsmMain {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.dsmMain > .dsm { flex: 1 1 auto; height: 100%; }
+.dsmSideMap { display: inline-flex; align-items: center; justify-content: center; }
+.dsmSideMap--active { color: var(--dsw-alias-brand-primary); }
 `

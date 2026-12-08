@@ -1,0 +1,370 @@
+/**
+ * The frame-level floating Session map.
+ *
+ * The conversation and the right column are both Session-scoped slots: React
+ * remounts their entries when the foreground Session changes, which throws away
+ * the canvas' zoom and pan. This panel registers into the layout's root-scoped
+ * `shell.overlay` list instead. That slot is owned by the AppFrame and stays
+ * mounted for the life of the page, so only the graph's *data* follows a
+ * switch; the canvas component, its transform, and its drag state survive.
+ *
+ * The overlay body reuses the same canvas factory as the two Session-scoped
+ * seats. Root scope supplies the global `useSessions` / `useWorkspaces` hooks;
+ * the per-Session `useSession` / `useProjection` hooks are only used by the
+ * overview body, so the map gets inert stand-ins for them.
+ *
+ * @module dsh-session-map/session-map/floating
+ */
+import * as React from 'react'
+import { clampNumber } from './format'
+import { mainSessionId } from './graph'
+import {
+  loadFloatMode,
+  loadFloatOpen,
+  storeFloatOpen,
+  useFloatMinimized,
+  useFloatMode,
+  useFloatOpen,
+} from './prefs'
+import type {
+  SessionListState,
+  SessionState,
+  SessionViewProps,
+  WorkspaceListState,
+} from './views'
+
+/** Slot id contribution for the frame-level overlay. */
+export const FLOAT_MAP_ID = 'dsh-session-map.floating'
+
+/** Browser-local key for the panel's last position and size. */
+const FLOAT_GEOMETRY_KEY = 'dsh.session-map.floatGeometry'
+
+/** Smallest usable panel width; every edge and corner can resize down to this. */
+const MIN_WIDTH = 320
+
+/** Smallest usable panel height; every edge and corner can resize down to this. */
+const MIN_HEIGHT = 220
+
+/** Where the panel opens when nothing has been persisted. */
+const INITIAL_WIDTH = 760
+const INITIAL_HEIGHT = 560
+const INITIAL_TOP = 84
+const INITIAL_RIGHT_GAP = 96
+
+/** Panel box in viewport coordinates. */
+export interface FloatGeometry {
+  readonly left: number
+  readonly top: number
+  readonly width: number
+  readonly height: number
+}
+
+/** Viewport size, narrowed to what geometry clamping reads. */
+interface Viewport {
+  readonly width: number
+  readonly height: number
+}
+
+/** Which edge or corner is being pulled. */
+export type ResizeKind = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
+
+/** One drag in progress. */
+interface DragStart {
+  readonly pointerId: number
+  readonly kind: 'move' | ResizeKind
+  readonly clientX: number
+  readonly clientY: number
+  readonly base: FloatGeometry
+}
+
+/** What root scope hands the overlay; both hooks are global standard hooks. */
+export interface FloatingMapRootProps {
+  readonly useSessions?: <Selected>(select: (state: SessionListState) => Selected) => Selected
+  readonly useWorkspaces?: <Selected>(select: (state: WorkspaceListState) => Selected) => Selected
+}
+
+const EMPTY_SESSIONS: SessionListState = { ids: [], byId: {} }
+const EMPTY_WORKSPACES: WorkspaceListState = { items: [] }
+const EMPTY_SESSION: SessionState = { running: false, hasMore: false }
+
+/** Stand-in used only when a host omits the global hook. */
+function fallbackUseSessions<Selected>(select: (state: SessionListState) => Selected): Selected {
+  return select(EMPTY_SESSIONS)
+}
+
+/** Stand-in used only when a host omits the global hook. */
+function fallbackUseWorkspaces<Selected>(select: (state: WorkspaceListState) => Selected): Selected {
+  return select(EMPTY_WORKSPACES)
+}
+
+/** Stand-in: the canvas never reads the seat's own Session state. */
+function fallbackUseSession<Selected>(select: (state: SessionState) => Selected): Selected {
+  return select(EMPTY_SESSION)
+}
+
+/** Stand-in: the canvas never reads a single projection key. */
+const fallbackUseProjection = ((key: 'title' | 'sessionStats') => (
+  key === 'title' ? null : undefined
+)) as SessionViewProps['useProjection']
+
+/**
+ * The viewport the panel is laid out in.
+ * @returns the live window size, or a desk-sized fallback outside a browser.
+ */
+function viewport(): Viewport {
+  if (typeof window === 'undefined') return { width: 1400, height: 900 }
+  return { width: window.innerWidth, height: window.innerHeight }
+}
+
+/**
+ * Keep a panel box on screen and inside usable bounds.
+ * @param geometry - the requested box.
+ * @param bounds - the viewport it must fit in.
+ * @returns the clamped box.
+ */
+export function clampFloatGeometry(geometry: FloatGeometry, bounds: Viewport): FloatGeometry {
+  const width = clampNumber(geometry.width, MIN_WIDTH, Math.max(MIN_WIDTH, bounds.width - 8))
+  const height = clampNumber(geometry.height, MIN_HEIGHT, Math.max(MIN_HEIGHT, bounds.height - 8))
+  return {
+    width,
+    height,
+    left: clampNumber(geometry.left, 0, Math.max(0, bounds.width - width)),
+    top: clampNumber(geometry.top, 0, Math.max(0, bounds.height - height)),
+  }
+}
+
+/**
+ * Apply one edge/corner drag to a panel box.
+ * @param base - the box when the drag began.
+ * @param kind - the edge or corner being pulled.
+ * @param across - horizontal pointer travel.
+ * @param down - vertical pointer travel.
+ * @returns the requested box, before viewport clamping.
+ */
+export function resizeFloatGeometry(
+  base: FloatGeometry,
+  kind: ResizeKind,
+  across: number,
+  down: number,
+): FloatGeometry {
+  let { left, top, width, height } = base
+  if (kind.includes('w')) { left += across; width -= across }
+  if (kind.includes('e')) { width += across }
+  if (kind.includes('n')) { top += down; height -= down }
+  if (kind.includes('s')) { height += down }
+  return { left, top, width, height }
+}
+
+/**
+ * Read the persisted panel box, re-clamped to this screen.
+ * @returns a usable box.
+ */
+export function loadFloatGeometry(): FloatGeometry {
+  const bounds = viewport()
+  const initial = clampFloatGeometry({
+    left: Math.max(0, bounds.width - INITIAL_WIDTH - INITIAL_RIGHT_GAP),
+    top: INITIAL_TOP,
+    width: INITIAL_WIDTH,
+    height: INITIAL_HEIGHT,
+  }, bounds)
+  if (typeof localStorage === 'undefined') return initial
+  try {
+    const raw = localStorage.getItem(FLOAT_GEOMETRY_KEY)
+    if (raw === null) return initial
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed === null || typeof parsed !== 'object') return initial
+    const record = parsed as { readonly left?: unknown; readonly top?: unknown; readonly width?: unknown; readonly height?: unknown }
+    if (![record.left, record.top, record.width, record.height].every(value => typeof value === 'number' && Number.isFinite(value))) return initial
+    return clampFloatGeometry({
+      left: record.left as number,
+      top: record.top as number,
+      width: record.width as number,
+      height: record.height as number,
+    }, bounds)
+  } catch {
+    return initial
+  }
+}
+
+/**
+ * Persist the panel box.
+ * @param geometry - the box to restore after a reload.
+ */
+export function storeFloatGeometry(geometry: FloatGeometry): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(FLOAT_GEOMETRY_KEY, JSON.stringify(geometry))
+  } catch {
+    // A denied storage write only loses the remembered position.
+  }
+}
+
+/**
+ * Build the root-scope overlay component.
+ *
+ * The returned component is registered once, so React keeps the same fiber —
+ * and the same canvas `ViewState` — while the conversation switches Sessions.
+ * @param MapBody - the canvas factory's component, shared with the seats.
+ * @returns the overlay component for `shell.overlay`.
+ */
+export function createFloatingMap(
+  MapBody: (props: SessionViewProps) => React.ReactElement,
+): (props: FloatingMapRootProps) => React.ReactElement {
+  return function FloatingMap(props: FloatingMapRootProps): React.ReactElement {
+    const [enabled] = useFloatMode()
+    const [open, setOpen] = useFloatOpen()
+    const [minimized, setMinimized] = useFloatMinimized()
+    const [geometry, setGeometry] = React.useState<FloatGeometry>(loadFloatGeometry)
+    const [dragging, setDragging] = React.useState(false)
+    const geometryRef = React.useRef(geometry)
+    geometryRef.current = geometry
+    const dragRef = React.useRef<DragStart | null>(null)
+
+    const useSessions = props.useSessions ?? fallbackUseSessions
+    const useWorkspaces = props.useWorkspaces ?? fallbackUseWorkspaces
+    const current = useSessions(state => state.current ?? mainSessionId(state.byId) ?? '')
+    const bodyProps = React.useMemo<SessionViewProps>(() => ({
+      sessionId: current,
+      useSessions,
+      useWorkspaces,
+      useSession: fallbackUseSession,
+      useProjection: fallbackUseProjection,
+    }), [current, useSessions, useWorkspaces])
+
+    // A resized window must not leave the panel stranded off-screen.
+    React.useEffect(() => {
+      const onResize = (): void => {
+        const next = clampFloatGeometry(geometryRef.current, viewport())
+        geometryRef.current = next
+        setGeometry(next)
+      }
+      window.addEventListener('resize', onResize)
+      return () => { window.removeEventListener('resize', onResize) }
+    }, [])
+
+    React.useEffect(() => {
+      if (!dragging) return undefined
+      const onMove = (event: PointerEvent): void => {
+        const drag = dragRef.current
+        if (drag === null || event.pointerId !== drag.pointerId) return
+        const across = event.clientX - drag.clientX
+        const down = event.clientY - drag.clientY
+        const requested: FloatGeometry = drag.kind === 'move'
+          ? { ...drag.base, left: drag.base.left + across, top: drag.base.top + down }
+          : resizeFloatGeometry(drag.base, drag.kind, across, down)
+        const next = clampFloatGeometry(requested, viewport())
+        geometryRef.current = next
+        setGeometry(next)
+      }
+      const onEnd = (): void => {
+        if (dragRef.current === null) return
+        dragRef.current = null
+        setDragging(false)
+        storeFloatGeometry(geometryRef.current)
+      }
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onEnd)
+      window.addEventListener('pointercancel', onEnd)
+      return () => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onEnd)
+        window.removeEventListener('pointercancel', onEnd)
+      }
+    }, [dragging])
+
+    const beginDrag = (kind: 'move' | ResizeKind) => (event: React.PointerEvent<HTMLDivElement>): void => {
+      if (event.button !== 0) return
+      // Header buttons must stay clickable instead of starting a drag.
+      if (event.target instanceof HTMLElement && event.target.closest('button') !== null) return
+      event.preventDefault()
+      dragRef.current = {
+        pointerId: event.pointerId,
+        kind,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        base: geometryRef.current,
+      }
+      setDragging(true)
+    }
+
+    // Hooks above must run on every render; the visual body can stay absent.
+    if (!enabled || !open) return React.createElement(React.Fragment)
+
+    // Edge/corner hit areas. Only the bottom-right corner keeps the old
+    // generic grip; every other side is draggable too.
+    const edges: readonly { readonly kind: ResizeKind; readonly cls: string }[] = [
+      { kind: 'n', cls: 'n' }, { kind: 's', cls: 's' },
+      { kind: 'e', cls: 'e' }, { kind: 'w', cls: 'w' },
+      { kind: 'ne', cls: 'ne' }, { kind: 'nw', cls: 'nw' },
+      { kind: 'se', cls: 'se' }, { kind: 'sw', cls: 'sw' },
+    ]
+
+    return React.createElement(
+      'div',
+      {
+        className: 'dsmFloat',
+        'data-minimized': minimized ? 'true' : undefined,
+        'data-dragging': dragging ? 'true' : undefined,
+        style: {
+          left: geometry.left,
+          top: geometry.top,
+          width: minimized ? Math.min(geometry.width, 360) : geometry.width,
+          height: minimized ? 34 : geometry.height,
+        },
+      },
+      React.createElement(
+        'div',
+        {
+          className: 'dsmFloat__head',
+          onPointerDown: beginDrag('move'),
+          onDoubleClick: () => { setMinimized(!minimized) },
+        },
+        React.createElement('span', { className: 'dsmFloat__grip' }, '⠿'),
+        React.createElement('span', { className: 'dsmFloat__title' }, '会话图谱 · 悬浮'),
+        React.createElement('span', { className: 'dsmFloat__spacer' }),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'dsmFloat__headBtn',
+            title: minimized ? '展开悬浮图谱' : '最小化悬浮图谱（保留图谱状态）',
+            'aria-label': minimized ? '展开悬浮图谱' : '最小化悬浮图谱',
+            onClick: () => { setMinimized(!minimized) },
+          },
+          minimized ? '▢' : '–',
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'dsmFloat__headBtn',
+            title: '关闭悬浮图谱',
+            'aria-label': '关闭悬浮图谱',
+            onClick: () => { setMinimized(false); setOpen(false) },
+          },
+          '×',
+        ),
+      ),
+      // Kept in the tree while folded: unmounting would reset zoom and pan.
+      React.createElement(
+        'div',
+        { className: 'dsmFloat__body', style: minimized ? { display: 'none' } : undefined },
+        React.createElement(MapBody, bodyProps),
+      ),
+      ...edges.map(edge => React.createElement('div', {
+        key: edge.kind,
+        className: 'dsmFloat__edge dsmFloat__edge--' + edge.cls,
+        title: '拖动调整大小',
+        onPointerDown: beginDrag(edge.kind),
+      })),
+    )
+  }
+}
+
+/**
+ * Whether the overlay is currently meant to be on screen; used by the launcher
+ * and the pin keeper without subscribing to the preference in those seats.
+ */
+export function floatingMapEnabled(): boolean {
+  return loadFloatMode() && loadFloatOpen()
+}

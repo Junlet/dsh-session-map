@@ -103,7 +103,29 @@ export const WHEEL_ZOOM_MAX_STEP = 1.25
 export const MENU_W = 184
 
 /** Height assumed for the action popover when clamping it inside the panel. */
-export const MENU_H = 160
+export const MENU_H = 380
+
+/** Browser-local key for "keep the map in the right column across Session switches". */
+export const PIN_MAP_KEY = 'dsh.session-map.pinMap'
+
+/** Window event that announces a pin preference change to the plugin-wide keeper. */
+export const PIN_MAP_EVENT = 'dsh-session-map:pin-map'
+
+/** Shipped pin preference: the map stays in the right column by default. */
+export const DEFAULT_PIN_MAP = true
+
+/**
+ * Optional handshake with dsh-tab-bar: a cancelable event carrying the Session
+ * to open in its own tab page. With no listener the map falls back to a normal
+ * open, so the integration is entirely optional.
+ */
+export const OPEN_IN_NEW_TAB_EVENT = 'dsh-session-map:open-in-new-tab'
+
+/**
+ * Optional handshake with dsh-tab-bar: close the tab page representing one
+ * Session so the Host can release its Agent before a permanent deletion.
+ */
+export const CLOSE_TAB_EVENT = 'dsh-session-map:close-tab'
 
 /** Inset the action popover keeps from the panel's edges. */
 export const MENU_INSET = 8
