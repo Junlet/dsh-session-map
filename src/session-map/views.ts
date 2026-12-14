@@ -311,7 +311,7 @@ interface OverviewData {
 }
 
 /** The canvas transform: scale plus the stage's translation inside the panel. */
-interface ViewState {
+export interface ViewState {
   readonly zoom: number
   readonly x: number
   readonly y: number
@@ -1088,12 +1088,13 @@ export function createMapView(
   showRightbarButton: boolean,
   followOnJump = true,
   persistView = false,
+  viewCacheOverride?: { current?: ViewState },
 ): (props: SessionViewProps) => React.ReactElement {
   // Right-column entry bodies are Session-scoped and remount on every switch.
-  // This per-factory cache lets that one seat open where the reader left it,
-  // instead of running the first-paint fit/centre again. Other seats get their
-  // own factory and an empty cache, so their behaviour is unchanged.
-  const viewCache: { current?: ViewState } = {}
+  // A caller can also pass a shared cache: the floating seat uses one so its
+  // transform survives moving between the page and a detached window.
+  const viewCache = viewCacheOverride ?? {}
+  const restoresView = persistView || viewCacheOverride !== undefined
 
   function SessionMapView(props: SessionViewProps): React.ReactElement {
     const byId = props.useSessions(state => state.byId)
@@ -1114,17 +1115,17 @@ export function createMapView(
     const [hideSubagents, setHideSubagents] = useFlag(flags.hideSubagents)
     const [hideArchived, setHideArchived] = useFlag(flags.hideArchived)
     const [view, setView] = React.useState<ViewState>(() => (
-      persistView && viewCache.current !== undefined
+      restoresView && viewCache.current !== undefined
         ? viewCache.current
         : { zoom: BASE_ZOOM, x: PAD, y: PAD }
     ))
     const [drag, setDrag] = React.useState<DragState | null>(null)
     const [placed, setPlaced] = React.useState(false)
     // Remember the placed transform before this fiber is replaced by the next
-    // Session's copy of the same right-column seat.
+    // Session's copy of the same seat, or by the detached window's copy.
     React.useEffect(() => {
-      if (persistView) viewCache.current = view
-    }, [persistView, view])
+      if (restoresView) viewCache.current = view
+    }, [restoresView, view])
     const [menuTargetId, setMenuTargetId] = React.useState<string | null>(null)
     const [helpOpen, setHelpOpen] = React.useState(false)
     const [error, setError] = React.useState<string | null>(null)
@@ -1394,16 +1395,16 @@ export function createMapView(
     // exactly once, and keyed on the values so a toggle made in the other seat
     // re-places this one too.
     // Both placement effects run in the layout phase, before the browser paints.
-    // The right-column seat is session-scoped and remounts on a switch, but its
-    // `persistView` cache now supplies the transform, so this placement only
-    // runs the first time that seat is opened. Other seats keep the old behavior.
+    // A cached seat is session-scoped or moves between windows, so its cache
+    // supplies the transform after the first open. Other seats keep the old
+    // behavior and re-place whenever their shape changes.
     React.useLayoutEffect(() => {
-      if (persistView) return
+      if (restoresView) return
       setPlaced(false)
-    }, [foldRuns, hideSubagents, hideArchived, scope, direction, persistView])
+    }, [foldRuns, hideSubagents, hideArchived, scope, direction, restoresView])
 
     React.useLayoutEffect(() => {
-      if (placed || (persistView && viewCache.current !== undefined) || graph.nodes.length === 0) return
+      if (placed || (restoresView && viewCache.current !== undefined) || graph.nodes.length === 0) return
       setPlaced(true)
       // Every seat opens on the whole map, whatever its width: the right
       // column, the floating window, the sidebar page and the conversation

@@ -16,6 +16,7 @@
  * @module dsh-session-map/session-map/floating
  */
 import * as React from 'react'
+import { createRoot, type Root } from 'react-dom/client'
 import { clampNumber } from './format'
 import { mainSessionId } from './graph'
 import {
@@ -199,6 +200,47 @@ export function storeFloatGeometry(geometry: FloatGeometry): void {
   }
 }
 
+/** The Document Picture-in-Picture entry point, absent from older DOM libs. */
+interface DocumentPip {
+  requestWindow(options?: { width?: number; height?: number }): Promise<Window>
+}
+interface WindowWithPip extends Window {
+  readonly documentPictureInPicture?: DocumentPip
+}
+
+/** Whether this browser can open an always-on-top document window. */
+function pipSupported(): boolean {
+  if (typeof window === 'undefined') return false
+  return typeof (window as WindowWithPip).documentPictureInPicture?.requestWindow === 'function'
+}
+
+/**
+ * Give a detached window the page's stylesheet and theme variables.
+ *
+ * The map CSS is injected as a style string by the plugin entry, and the DSH
+ * theme lives in computed custom properties on the page root. A blank PiP
+ * document has neither, so both are copied before the canvas mounts.
+ * @param pipWindow - the window returned by `requestWindow`.
+ */
+function copyPageStyles(pipWindow: Window): void {
+  const pipDoc = pipWindow.document
+  const base = pipDoc.createElement('base')
+  base.href = window.location.href
+  pipDoc.head.appendChild(base)
+  for (const node of Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))) {
+    pipDoc.head.appendChild(node.cloneNode(true))
+  }
+  const computed = window.getComputedStyle(document.documentElement)
+  for (let i = 0; i < computed.length; i += 1) {
+    const name = computed.item(i)
+    if (name.startsWith('--')) pipDoc.documentElement.style.setProperty(name, computed.getPropertyValue(name))
+  }
+  const sizing = pipDoc.createElement('style')
+  sizing.textContent = 'html,body{height:100%;margin:0;overflow:hidden}body{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}'
+  pipDoc.head.appendChild(sizing)
+  pipDoc.title = '会话图谱'
+}
+
 /**
  * Build the root-scope overlay component.
  *
@@ -219,6 +261,9 @@ export function createFloatingMap(
     const geometryRef = React.useRef(geometry)
     geometryRef.current = geometry
     const dragRef = React.useRef<DragStart | null>(null)
+    const pipRef = React.useRef<{ win: Window; root: Root; host: HTMLElement } | null>(null)
+    const [detached, setDetached] = React.useState(false)
+    const [pipError, setPipError] = React.useState<string | null>(null)
 
     const useSessions = props.useSessions ?? fallbackUseSessions
     const useWorkspaces = props.useWorkspaces ?? fallbackUseWorkspaces
@@ -230,6 +275,62 @@ export function createFloatingMap(
       useSession: fallbackUseSession,
       useProjection: fallbackUseProjection,
     }), [current, useSessions, useWorkspaces])
+
+    const cleanupPip = React.useCallback((win?: Window): void => {
+      const held = pipRef.current
+      if (held === null || (win !== undefined && held.win !== win)) return
+      pipRef.current = null
+      held.root.unmount()
+      held.host.remove()
+      setDetached(false)
+    }, [])
+
+    const closeDetached = React.useCallback((): void => {
+      const held = pipRef.current
+      cleanupPip()
+      if (held !== null && !held.win.closed) held.win.close()
+    }, [cleanupPip])
+
+    const openDetached = (): void => {
+      const service = (window as WindowWithPip).documentPictureInPicture
+      if (service === undefined || typeof service.requestWindow !== 'function') {
+        setPipError('当前浏览器不支持独立窗口，请使用 Edge 或 Chrome')
+        return
+      }
+      setPipError(null)
+      // Transient activation dies across an await, so request first.
+      void service.requestWindow({
+        width: Math.round(geometryRef.current.width),
+        height: Math.round(geometryRef.current.height),
+      }).then(win => {
+        copyPageStyles(win)
+        const host = win.document.createElement('div')
+        host.id = 'dsm-pip-root'
+        host.className = 'dsmFloat__body'
+        win.document.body.appendChild(host)
+        const root = createRoot(host)
+        root.render(React.createElement(MapBody, bodyProps))
+        pipRef.current = { win, root, host }
+        setDetached(true)
+        win.addEventListener('pagehide', () => { cleanupPip(win) })
+      }).catch(cause => {
+        setPipError('打开独立窗口失败：' + String(cause))
+      })
+    }
+
+    // A session switch while detached changes the props of the window's canvas;
+    // rendering the same root keeps its fiber and therefore its view transform.
+    React.useEffect(() => {
+      const held = pipRef.current
+      if (held !== null) held.root.render(React.createElement(MapBody, bodyProps))
+    }, [bodyProps, MapBody])
+
+    // Closing the page panel or leaving floating mode must not strand a window.
+    React.useEffect(() => {
+      if (!enabled || !open) closeDetached()
+    }, [enabled, open, closeDetached])
+
+    React.useEffect(() => () => { closeDetached() }, [closeDetached])
 
     // A resized window must not leave the panel stranded off-screen.
     React.useEffect(() => {
@@ -304,6 +405,7 @@ export function createFloatingMap(
       {
         className: 'dsmFloat',
         'data-minimized': minimized ? 'true' : undefined,
+        'data-detached': detached ? 'true' : undefined,
         'data-dragging': dragging ? 'true' : undefined,
         style: {
           left: geometry.left,
@@ -322,11 +424,25 @@ export function createFloatingMap(
         React.createElement('span', { className: 'dsmFloat__grip' }, '⠿'),
         React.createElement('span', { className: 'dsmFloat__title' }, '会话图谱 · 悬浮'),
         React.createElement('span', { className: 'dsmFloat__spacer' }),
+        pipError === null ? null : React.createElement('span', { className: 'dsmFloat__pipError' }, pipError),
         React.createElement(
           'button',
           {
             type: 'button',
             className: 'dsmFloat__headBtn',
+            title: detached ? '回到页面内的悬浮图谱' : '在独立窗口中显示（可拖到浏览器外）',
+            'aria-label': detached ? '回到页面内的悬浮图谱' : '在独立窗口中显示',
+            disabled: !detached && !pipSupported(),
+            onClick: detached ? closeDetached : openDetached,
+          },
+          detached ? '⌂' : '⧉',
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'dsmFloat__headBtn',
+            disabled: detached,
             title: minimized ? '展开悬浮图谱' : '最小化悬浮图谱（保留图谱状态）',
             'aria-label': minimized ? '展开悬浮图谱' : '最小化悬浮图谱',
             onClick: () => { setMinimized(!minimized) },
@@ -345,12 +461,15 @@ export function createFloatingMap(
           '×',
         ),
       ),
-      // Kept in the tree while folded: unmounting would reset zoom and pan.
-      React.createElement(
-        'div',
-        { className: 'dsmFloat__body', style: minimized ? { display: 'none' } : undefined },
-        React.createElement(MapBody, bodyProps),
-      ),
+      // The detached window owns its own React root; the page copy is removed
+      // so only one canvas writes the shared view cache at a time.
+      detached
+        ? React.createElement('div', { className: 'dsmFloat__detached' }, '图谱已在独立窗口显示，点标题栏 ⌂ 回到这里')
+        : React.createElement(
+          'div',
+          { className: 'dsmFloat__body', style: minimized ? { display: 'none' } : undefined },
+          React.createElement(MapBody, bodyProps),
+        ),
       ...edges.map(edge => React.createElement('div', {
         key: edge.kind,
         className: 'dsmFloat__edge dsmFloat__edge--' + edge.cls,

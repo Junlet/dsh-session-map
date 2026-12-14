@@ -726,6 +726,28 @@ export const CSS = `
 .dsmFloat[data-minimized='true'] .dsmFloat__edge { display: none; }
 .dsmFloat[data-minimized='true'] .dsmFloat__head { border-bottom: 0; }
 .dsmFloat[data-dragging='true'] { box-shadow: 0 20px 56px rgba(0, 0, 0, .42); }
+.dsmFloat__headBtn:disabled { opacity: .45; cursor: default; }
+.dsmFloat__headBtn:disabled:hover { border-color: transparent; color: var(--dsw-alias-label-secondary); }
+.dsmFloat__pipError {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 11px;
+}
+.dsmFloat__detached {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 12px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+.dsmFloat[data-detached='true'] .dsmFloat__edge { display: none; }
 
 /* Full-page Session map selected from the left sidebar, same shape as the
    right-column canvas but with the main area's full height. */

@@ -71,6 +71,7 @@ import {
   type SessionEventsFace,
   type SessionMapRuntime,
   type SidebarRightFace,
+  type ViewState,
 } from './views'
 
 /** Plugin name the Loader reports for this bundle's browser half. */
@@ -326,7 +327,10 @@ export function apply(ctx: Context): void {
   const SidebarMapBody = createMapView(runtime, flags, false, true, true)
   // The floating and full-page seats must not reopen the right-column map when
   // a node jumps to another Session; only the right-column seat does that.
-  const FloatingMapBody = createMapView(runtime, flags, false, false)
+  // The floating seat shares its transform with the detached window, so moving
+  // the canvas between the two keeps the reader's zoom and pan.
+  const floatingViewCache: { current?: ViewState } = {}
+  const FloatingMapBody = createMapView(runtime, flags, false, false, false, floatingViewCache)
   const FloatingMap = createFloatingMap(FloatingMapBody)
   const MainMapBody = createMapView(runtime, flags, false, false)
   const MainMapPanel = createMainMapPanel(MainMapBody)
