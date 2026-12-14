@@ -444,7 +444,8 @@ export function createFloatingMap(
     const beginDrag = (kind: 'move' | ResizeKind) => (event: React.PointerEvent<HTMLDivElement>): void => {
       if (event.button !== 0) return
       // Header buttons must stay clickable instead of starting a drag.
-      if (event.target instanceof HTMLElement && event.target.closest('button') !== null) return
+      const pressed = event.target as HTMLElement | null
+      if (pressed?.closest?.('button') != null) return
       event.preventDefault()
       dragRef.current = {
         pointerId: event.pointerId,

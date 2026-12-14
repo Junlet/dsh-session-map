@@ -1859,8 +1859,11 @@ export function createMapView(
     }
 
     const onPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
-      const target: EventTarget = event.target
-      if (target instanceof Element && target.closest('[data-dsm-hit]') !== null) return
+      // Detached-window nodes belong to another realm, so `instanceof Element`
+      // against the page's constructor fails there. Duck-type the DOM method
+      // instead, or a zoom-button press is swallowed as a canvas pan.
+      const target = event.target as Element | null
+      if (target?.closest?.('[data-dsm-hit]') != null) return
       // A press on the canvas dismisses the popovers before it becomes a pan,
       // the same way a click outside a menu closes it.
       if (menuTargetId !== null) setMenuTargetId(null)
