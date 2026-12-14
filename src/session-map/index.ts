@@ -63,6 +63,7 @@ import {
   createMapLauncher,
   createMapView,
   createOverviewTab,
+  DEFAULT_COMPACT,
   DEFAULT_FOLD_RUNS,
   DEFAULT_MAP_DIRECTION,
   DEFAULT_MAP_SCOPE,
@@ -88,6 +89,35 @@ interface UiWorkspaceService {
 /** Session Controller navigation, the fallback when the Workspace UI is absent. */
 interface SessionsService {
   open(sessionId: string): void
+}
+
+/** The result Host rename commands answer with. */
+interface RenameResult {
+  readonly ok: boolean
+  readonly error?: { readonly message?: string } | undefined
+}
+
+/** One Session binding, narrowed to the rename command the map calls. */
+interface SessionRenameBinding {
+  rename(title: string): Promise<RenameResult>
+}
+
+/** The reference `sessions.using` lends for the duration of one command. */
+interface SessionUsingReference {
+  readonly binding: { readonly session: SessionRenameBinding }
+}
+
+/**
+ * The Session controller's scoped-call face. The Host briefly resumes a Session
+ * and lends its binding, the same route the Workspace UI uses to rename; the
+ * bare `sessionController.rename` remote refuses an unresumed Session.
+ */
+interface SessionsRenameService {
+  using<T>(
+    sessionId: string,
+    options: { readonly source: string },
+    operation: (reference: SessionUsingReference) => Promise<T>,
+  ): Promise<T>
 }
 
 /** Workspace archive commands, as far as the map's session menu needs. */
@@ -272,6 +302,7 @@ export function apply(ctx: Context): void {
   // Long straight runs fold their middle stretch by default; expanding one is a
   // per-run override, and the toolbar switch asks for every turn at once.
   const foldRunsFlag = createFlag(DEFAULT_FOLD_RUNS)
+  const compactFlag = createFlag(DEFAULT_COMPACT)
   const expandedRunsFlag = createFlag(new Set<string>())
   const hideSubagentsFlag = createFlag(true)
   // Archived Sessions stay visible (grey) by default: archiving is a directory
@@ -282,6 +313,7 @@ export function apply(ctx: Context): void {
     scope: scopeFlag,
     direction: directionFlag,
     foldRuns: foldRunsFlag,
+    compact: compactFlag,
     expandedRuns: expandedRunsFlag,
     hideSubagents: hideSubagentsFlag,
     hideArchived: hideArchivedFlag,
@@ -316,6 +348,18 @@ export function apply(ctx: Context): void {
       const workspaces = lookup<WorkspaceSessionService>(ctx, 'workspaces')
       if (workspaces === undefined) return Promise.reject(new Error('工作区归档服务不可用'))
       return workspaces.unarchiveSession(sessionId)
+    },
+    // Rename through a scoped Session binding: the Host resumes the Session
+    // just for the call, matching the Workspace UI's own rename route.
+    renameSession: (sessionId, title) => {
+      const sessions = lookup<SessionsRenameService>(ctx, 'sessions')
+      if (sessions === undefined || typeof sessions.using !== 'function') {
+        return Promise.reject(new Error('会话重命名服务不可用'))
+      }
+      return sessions.using(sessionId, { source: 'sessionMap' }, async reference => {
+        const result = await reference.binding.session.rename(title)
+        if (!result.ok) throw new Error(result.error?.message ?? '重命名失败')
+      })
     },
   }
 

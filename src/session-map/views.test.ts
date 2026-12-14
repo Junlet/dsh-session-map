@@ -12,6 +12,7 @@ import { createFlag } from './flags'
 import { MAP_KIND, OVERVIEW_KIND } from './constants'
 import {
   createMapView,
+  DEFAULT_COMPACT,
   DEFAULT_FOLD_RUNS,
   lineageScanSessionIds,
   outlineReadStateOf,
@@ -88,6 +89,7 @@ function renderCanvas(
     scope: createFlag('current'),
     direction: createFlag('vertical'),
     foldRuns: createFlag(options.foldRuns ?? DEFAULT_FOLD_RUNS),
+    compact: createFlag(DEFAULT_COMPACT),
     expandedRuns: createFlag(new Set<string>()),
     hideSubagents: createFlag(false),
     hideArchived: createFlag(false),

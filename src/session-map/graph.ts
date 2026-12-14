@@ -877,6 +877,9 @@ interface FoldPlan {
  * the Host ledger kept; empty when the Host route is unavailable.
  * @param archivedSessionIds - Sessions the Workspace archive set holds; their
  * branches are drawn muted.
+ * @param compact - draw one head chip per Session instead of its whole turn
+ * chain; lineage is still inferred from the full outline, only the drawn nodes
+ * collapse.
  * @returns the positioned graph.
  */
 export function buildGraph(
@@ -892,6 +895,7 @@ export function buildGraph(
   createdAtById: Readonly<Record<string, number>> = {},
   forkParents: Readonly<Record<string, string>> = {},
   archivedSessionIds: ReadonlySet<string> = EMPTY_ARCHIVED,
+  compact = false,
 ): Graph {
   // Outline reads are shared by the lineage inference (which needs the whole
   // list) and the canvas (which draws the scoped part of it).
@@ -981,7 +985,9 @@ export function buildGraph(
       id,
       summary,
       title: sessionLabel(summary, id),
-      outline: outline.entries,
+      // In compact mode the whole Session projects to a single head chip;
+      // lineage above still used the real outline, so tree shape is preserved.
+      outline: compact ? [] : outline.entries,
       outlineMissing: outline.missing,
       archived: archivedSessionIds.has(id),
       directParentId: summary.parentId ?? mappedParentId ?? inferredParentId,

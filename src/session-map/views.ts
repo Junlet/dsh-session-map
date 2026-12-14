@@ -299,6 +299,13 @@ export interface SessionMapRuntime {
    * @param sessionId - the Session to restore.
    */
   unarchiveSession?(sessionId: string): Promise<void>
+  /**
+   * Rename one Session. The Host resumes the Session briefly to apply the
+   * title, so an attached call cannot reuse this service while that happens.
+   * @param sessionId - the Session to rename.
+   * @param title - the new title.
+   */
+  renameSession?(sessionId: string, title: string): Promise<void>
 }
 
 /** The overview's read of one Session. */
@@ -362,11 +369,19 @@ export const DEFAULT_MAP_DIRECTION: TreeDirection = 'vertical'
  */
 export const DEFAULT_FOLD_RUNS = true
 
+/**
+ * Whether each Session collapses to a single head chip by default. The reader
+ * arrives with full turn chains, as before; the toolbar switch asks for the
+ * branch-only view where a long conversation takes just one box.
+ */
+export const DEFAULT_COMPACT = false
+
 /** What the toolbar's switches and the per-run fold overrides hold. */
 export interface MapFlags {
   readonly scope: Flag<MapScope>
   readonly direction: Flag<TreeDirection>
   readonly foldRuns: Flag<boolean>
+  readonly compact: Flag<boolean>
   readonly expandedRuns: Flag<Set<string>>
   readonly hideSubagents: Flag<boolean>
   readonly hideArchived: Flag<boolean>
@@ -1111,6 +1126,7 @@ export function createMapView(
     const [scope, setScope] = useFlag(flags.scope)
     const [direction, setDirection] = useFlag(flags.direction)
     const [foldRuns, setFoldRuns] = useFlag(flags.foldRuns)
+    const [compact, setCompact] = useFlag(flags.compact)
     const [expandedRuns, setExpandedRuns] = useFlag(flags.expandedRuns)
     const [hideSubagents, setHideSubagents] = useFlag(flags.hideSubagents)
     const [hideArchived, setHideArchived] = useFlag(flags.hideArchived)
@@ -1127,6 +1143,11 @@ export function createMapView(
       if (restoresView) viewCache.current = view
     }, [restoresView, view])
     const [menuTargetId, setMenuTargetId] = React.useState<string | null>(null)
+    // Renaming uses an inline form instead of window.prompt: the detached
+    // window is a different document, where a native prompt may be suppressed.
+    const [renameTarget, setRenameTarget] = React.useState<{ id: string; title: string } | null>(null)
+    const [renameDraft, setRenameDraft] = React.useState('')
+    const [renaming, setRenaming] = React.useState(false)
     const [helpOpen, setHelpOpen] = React.useState(false)
     const [error, setError] = React.useState<string | null>(null)
     const [turnMessages, setTurnMessages] = React.useState<Readonly<Record<string, readonly TurnMessage[]>>>({})
@@ -1263,7 +1284,8 @@ export function createMapView(
       createdAtById,
       forkParents,
       archivedSet,
-    ), [visibleIds, byId, workspaces, hideSubagents, foldRuns, expandedRuns, scopeSessionId, direction, turnMessages, createdAtById, forkParents, archivedSet])
+      compact,
+    ), [visibleIds, byId, workspaces, hideSubagents, foldRuns, compact, expandedRuns, scopeSessionId, direction, turnMessages, createdAtById, forkParents, archivedSet])
 
     // The projection read is an optional controller capability. Current builds
     // publish the Session list as a summary that omits `turnOutline` (the unit
@@ -1401,7 +1423,7 @@ export function createMapView(
     React.useLayoutEffect(() => {
       if (restoresView) return
       setPlaced(false)
-    }, [foldRuns, hideSubagents, hideArchived, scope, direction, restoresView])
+    }, [foldRuns, compact, hideSubagents, hideArchived, scope, direction, restoresView])
 
     React.useLayoutEffect(() => {
       if (placed || (restoresView && viewCache.current !== undefined) || graph.nodes.length === 0) return
@@ -1783,6 +1805,36 @@ export function createMapView(
     }
 
     /**
+     * Apply the inline rename form. A blank or unchanged title is a no-op; the
+     * Host's scoped call resumes the Session briefly, so the button is guarded
+     * against a second press while it is in flight.
+     */
+    const submitRename = (): void => {
+      if (renameTarget === null || renaming) return
+      const title = renameDraft.trim()
+      if (title === '' || title === renameTarget.title) {
+        setRenameTarget(null)
+        return
+      }
+      if (runtime.renameSession === undefined) {
+        setError('当前环境不支持重命名会话')
+        return
+      }
+      const target = renameTarget
+      setRenaming(true)
+      setError(null)
+      void runtime.renameSession(target.id, title).then(() => {
+        setRenameTarget(null)
+      }).catch((cause: unknown) => {
+        const message = errorText(cause)
+        console.error('会话图谱：重命名失败', message)
+        setError('重命名失败：' + message)
+      }).finally(() => {
+        setRenaming(false)
+      })
+    }
+
+    /**
      * Ask dsh-tab-bar to close the page representing one Session. Ignored when
      * that plugin is absent, and harmless when the Session has no tab.
      * @param sessionId - the Session whose tab should close.
@@ -1967,6 +2019,18 @@ export function createMapView(
           openInNewTab(menuSession.id)
         },
       }, '用新标签页打开'))
+      items.push(React.createElement('button', {
+        key: 'rename',
+        type: 'button',
+        className: 'dsm__menuItem',
+        disabled: runtime.renameSession === undefined,
+        title: '修改该会话在目录与图谱里显示的标题',
+        onClick: () => {
+          setMenuTargetId(null)
+          setRenameTarget({ id: menuSession.id, title: menuSession.title })
+          setRenameDraft(menuSession.title)
+        },
+      }, '重命名会话…'))
       items.push(React.createElement('button', {
         key: 'fork',
         type: 'button',
@@ -2211,6 +2275,19 @@ export function createMapView(
               onChange: toggleFoldRuns,
             }),
             '折叠长直链',
+          ),
+          React.createElement(
+            'label',
+            {
+              className: 'dsm__toggle',
+              title: '每个会话只显示一个结点框，不再铺开一长串轮次；双击结点仍可进入该会话',
+            },
+            React.createElement('input', {
+              type: 'checkbox',
+              checked: compact,
+              onChange: event => { setCompact(event.currentTarget.checked) },
+            }),
+            '仅显示分支',
           ),
           React.createElement(
             'label',
@@ -2514,9 +2591,44 @@ export function createMapView(
           React.createElement('button', {
             type: 'button', className: 'dsm__btn dsm__zoomReset', title: '重置为 100%',
             onClick: () => { zoomBy(BASE_ZOOM / view.zoom) },
-          }, String(Math.round(view.zoom / BASE_ZOOM * 100)) + '%'),
+          },           String(Math.round(view.zoom / BASE_ZOOM * 100)) + '%'),
         ),
         menu,
+        renameTarget === null ? null : React.createElement(
+          'div',
+          {
+            className: 'dsm__rename',
+            onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => { event.stopPropagation() },
+          },
+          React.createElement('div', { className: 'dsm__renameTitle' }, '重命名会话'),
+          React.createElement(
+            'input',
+            {
+              className: 'dsm__renameInput',
+              type: 'text',
+              value: renameDraft,
+              autoFocus: true,
+              maxLength: 120,
+              'aria-label': '会话新标题',
+              onChange: (event: React.ChangeEvent<HTMLInputElement>) => { setRenameDraft(event.currentTarget.value) },
+              onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
+                if (event.key === 'Enter') { event.preventDefault(); submitRename() }
+                else if (event.key === 'Escape') { setRenameTarget(null) }
+              },
+            },
+          ),
+          React.createElement(
+            'div',
+            { className: 'dsm__renameActions' },
+            React.createElement('button', {
+              type: 'button', className: 'dsm__btn', onClick: () => { setRenameTarget(null) },
+            }, '取消'),
+            React.createElement('button', {
+              type: 'button', className: 'dsm__btn dsm__btnPrimary', disabled: renaming,
+              onClick: submitRename,
+            }, renaming ? '保存中…' : '保存'),
+          ),
+        ),
       ),
       composer,
     )

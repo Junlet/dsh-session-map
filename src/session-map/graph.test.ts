@@ -66,6 +66,7 @@ function build(
     readonly messages?: Readonly<Record<string, readonly TurnMessage[]>>
     readonly createdAt?: Readonly<Record<string, number>>
     readonly forkParents?: Readonly<Record<string, string>>
+    readonly compact?: boolean
   } = {},
 ): Graph {
   const { ids, byId } = listing(summaries)
@@ -81,6 +82,8 @@ function build(
     options.messages ?? {},
     options.createdAt ?? {},
     options.forkParents ?? {},
+    new Set<string>(),
+    options.compact ?? false,
   )
 }
 
@@ -382,6 +385,34 @@ function copied(turnNumber: number, seq: number, prompt: string, response = ''):
 } {
   return { turn: turnNumber, seq, prompt, response }
 }
+
+describe('compact branch-only view', () => {
+  it('draws one head chip per Session and keeps the fork tree', () => {
+    const graph = build([
+      summary('root', [turn(1, 'a'), turn(2, 'b'), turn(3, 'c')]),
+      summary('fork', [turn(1, 'a'), turn(2, 'b'), turn(2, 'd')], 'root'),
+      summary('deep', [turn(1, 'a'), turn(2, 'b'), turn(2, 'd'), turn(3, 'e')], 'fork'),
+    ], { compact: true })
+
+    expect(graph.nodes.length).toBe(3)
+    expect(graph.nodes.every(node => node.kind === 'head')).toBe(true)
+    expect(graph.turnCount).toBe(0)
+    expect(graph.sessions.length).toBe(3)
+    expect(graph.treeCount).toBe(1)
+    // The child head still hangs from its parent's head, so the tree survives.
+    expect(headNodeOf(graph, 'fork').parentId).toBe(headNodeOf(graph, 'root').id)
+    expect(headNodeOf(graph, 'deep').parentId).toBe(headNodeOf(graph, 'fork').id)
+  })
+
+  it('leaves the full view unchanged when compact is off', () => {
+    const full = build([
+      summary('root', [turn(1, 'a'), turn(2, 'b')]),
+      summary('fork', [turn(1, 'a'), turn(2, 'b'), turn(3, 'c')], 'root'),
+    ])
+    expect(full.nodes.some(node => node.kind === 'turn')).toBe(true)
+    expect(full.turnCount).toBeGreaterThan(0)
+  })
+})
 
 describe('fork lineage recovered from the copied prefix', () => {
   it('joins parentless forks that copied the same turn prefix', () => {

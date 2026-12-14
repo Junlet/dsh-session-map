@@ -584,6 +584,47 @@ export const CSS = `
   font-size: 10px;
   line-height: 1.5;
 }
+/* Inline rename form — a native prompt is unreliable inside the detached window. */
+.dsm__rename {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 260px;
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-overlay);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 30%);
+}
+.dsm__renameTitle {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+}
+.dsm__renameInput {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 12px;
+}
+.dsm__renameInput:focus { outline: 1px solid var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); }
+.dsm__renameActions { display: flex; justify-content: flex-end; gap: 8px; }
+.dsm__btnPrimary {
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-bg-layer-1);
+}
+.dsm__btnPrimary:hover { filter: brightness(1.08); }
+.dsm__btnPrimary:disabled { opacity: 0.55; cursor: default; }
 .dsm__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-label-secondary); flex: 0 0 auto; }
 .dsm__dot[data-state='running'] { background: var(--dsw-alias-state-success-primary); }
 .dsm__dot[data-state='completed'] { background: var(--dsw-alias-state-warn-primary); }
