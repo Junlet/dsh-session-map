@@ -256,65 +256,29 @@ function copyPageStyles(pipWindow: Window): void {
 interface DetachedBodyProps {
   readonly MapBody: (props: SessionViewProps) => React.ReactElement
   readonly bodyProps: SessionViewProps
-  readonly onReturn: () => void
-  /** PiP has no native window controls, so only that mode draws our own. */
-  readonly controls: boolean
 }
 
 /**
- * The detached window's own chrome. Folding only hides the canvas so its fiber
- * and view transform survive; the browser's PiP window size is fixed, so there
- * is no native minimise to call.
- * @param props - the shared canvas and the action that returns to the page.
+ * The detached window's body. The browser owns the window controls, so this
+ * chrome is a title only — closing the window restores the page panel.
+ * @param props - the shared canvas component and its props.
  * @returns the window's full-height body.
  */
 function DetachedBody(props: DetachedBodyProps): React.ReactElement {
-  const [minimized, setMinimized] = React.useState(false)
   return React.createElement(
     'div',
-    { className: 'dsmPip', 'data-minimized': minimized ? 'true' : undefined },
+    { className: 'dsmPip' },
     React.createElement(
       'div',
       { className: 'dsmPip__head' },
       React.createElement('span', { className: 'dsmFloat__grip' }, '⠿'),
       React.createElement('span', { className: 'dsmFloat__title' }, '会话图谱 · 独立窗口'),
-      props.controls
-        ? React.createElement(
-          React.Fragment,
-          null,
-          React.createElement('span', { className: 'dsmFloat__spacer' }),
-          React.createElement(
-            'button',
-            {
-              type: 'button',
-              className: 'dsmFloat__headBtn',
-              title: minimized ? '展开图谱' : '最小化图谱（保持视图）',
-              'aria-label': minimized ? '展开图谱' : '最小化图谱',
-              onClick: () => { setMinimized(!minimized) },
-            },
-            minimized ? '▢' : '–',
-          ),
-          React.createElement(
-            'button',
-            {
-              type: 'button',
-              className: 'dsmFloat__headBtn',
-              title: '关闭独立窗口，回到页面内图谱',
-              'aria-label': '回到页面内图谱',
-              onClick: props.onReturn,
-            },
-            '⌂',
-          ),
-        )
-        : null,
     ),
-    minimized
-      ? React.createElement('div', { className: 'dsmFloat__detached' }, '已最小化，点 ▢ 展开图谱')
-      : React.createElement(
-        'div',
-        { className: 'dsmFloat__body' },
-        React.createElement(props.MapBody, props.bodyProps),
-      ),
+    React.createElement(
+      'div',
+      { className: 'dsmFloat__body' },
+      React.createElement(props.MapBody, props.bodyProps),
+    ),
   )
 }
 
@@ -376,9 +340,7 @@ export function createFloatingMap(
       host.className = 'dsmFloat__body'
       win.document.body.appendChild(host)
       const root = createRoot(host)
-      root.render(React.createElement(DetachedBody, {
-        MapBody, bodyProps, onReturn: closeDetached, controls: !popupMode,
-      }))
+      root.render(React.createElement(DetachedBody, { MapBody, bodyProps }))
       pipRef.current = { win, root, host }
       setDetached(true)
       win.addEventListener('pagehide', () => { cleanupPip(win) })
@@ -421,10 +383,8 @@ export function createFloatingMap(
     // rendering the same root keeps its fiber and therefore its view transform.
     React.useEffect(() => {
       const held = pipRef.current
-      if (held !== null) held.root.render(React.createElement(DetachedBody, {
-        MapBody, bodyProps, onReturn: closeDetached, controls: !popupMode,
-      }))
-    }, [bodyProps, MapBody, closeDetached, popupMode])
+      if (held !== null) held.root.render(React.createElement(DetachedBody, { MapBody, bodyProps }))
+    }, [bodyProps, MapBody])
 
     // Closing the page panel or leaving floating mode must not strand a window.
     React.useEffect(() => {
