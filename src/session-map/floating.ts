@@ -247,7 +247,7 @@ function copyPageStyles(pipWindow: Window): void {
     if (name.startsWith('--')) pipDoc.documentElement.style.setProperty(name, computed.getPropertyValue(name))
   }
   const sizing = pipDoc.createElement('style')
-  sizing.textContent = 'html,body{height:100%;margin:0;overflow:hidden}body{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}'
+  sizing.textContent = 'html,body{height:100%;margin:0;overflow:hidden}body{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}#dsm-pip-root{width:100%;height:100%;display:flex;flex-direction:column}'
   pipDoc.head.appendChild(sizing)
   pipDoc.title = '会话图谱'
 }
