@@ -259,8 +259,8 @@ interface DetachedBodyProps {
 }
 
 /**
- * The detached window's body. The browser owns the window controls, so this
- * chrome is a title only — closing the window restores the page panel.
+ * The detached window's body. The browser owns the window chrome; this body is
+ * just the canvas so no plugin-drawn title stays in the way.
  * @param props - the shared canvas component and its props.
  * @returns the window's full-height body.
  */
@@ -268,12 +268,6 @@ function DetachedBody(props: DetachedBodyProps): React.ReactElement {
   return React.createElement(
     'div',
     { className: 'dsmPip' },
-    React.createElement(
-      'div',
-      { className: 'dsmPip__head' },
-      React.createElement('span', { className: 'dsmFloat__grip' }, '⠿'),
-      React.createElement('span', { className: 'dsmFloat__title' }, '会话图谱 · 独立窗口'),
-    ),
     React.createElement(
       'div',
       { className: 'dsmFloat__body' },
