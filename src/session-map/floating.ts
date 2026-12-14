@@ -16,7 +16,7 @@
  * @module dsh-session-map/session-map/floating
  */
 import * as React from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import * as ReactDOM from 'react-dom'
 import { clampNumber } from './format'
 import { mainSessionId } from './graph'
 import {
@@ -199,6 +199,17 @@ export function storeFloatGeometry(geometry: FloatGeometry): void {
     // A denied storage write only loses the remembered position.
   }
 }
+
+/**
+ * React's root handle. Read from the already-external `react-dom` module: the
+ * `react-dom/client` subpath expands to a wrapper that reads `process.env`,
+ * which does not exist in the browser module table and breaks the import.
+ */
+type Root = {
+  render(children: React.ReactNode): void
+  unmount(): void
+}
+const createRoot = (ReactDOM as unknown as { createRoot: (container: HTMLElement) => Root }).createRoot
 
 /** The Document Picture-in-Picture entry point, absent from older DOM libs. */
 interface DocumentPip {
