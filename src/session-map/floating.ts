@@ -26,6 +26,7 @@ import {
   useFloatMinimized,
   useFloatMode,
   useFloatOpen,
+  useDetachedPopup,
 } from './prefs'
 import type {
   SessionListState,
@@ -324,6 +325,7 @@ export function createFloatingMap(
     const [enabled] = useFloatMode()
     const [open, setOpen] = useFloatOpen()
     const [minimized, setMinimized] = useFloatMinimized()
+    const [popupMode] = useDetachedPopup()
     const [geometry, setGeometry] = React.useState<FloatGeometry>(loadFloatGeometry)
     const [dragging, setDragging] = React.useState(false)
     const geometryRef = React.useRef(geometry)
@@ -359,28 +361,47 @@ export function createFloatingMap(
       if (held !== null && !held.win.closed) held.win.close()
     }, [cleanupPip])
 
+    const mountDetached = (win: Window): void => {
+      copyPageStyles(win)
+      const host = win.document.createElement('div')
+      host.id = 'dsm-pip-root'
+      host.className = 'dsmFloat__body'
+      win.document.body.appendChild(host)
+      const root = createRoot(host)
+      root.render(React.createElement(DetachedBody, { MapBody, bodyProps, onReturn: closeDetached }))
+      pipRef.current = { win, root, host }
+      setDetached(true)
+      win.addEventListener('pagehide', () => { cleanupPip(win) })
+      win.addEventListener('unload', () => { cleanupPip(win) })
+    }
+
     const openDetached = (): void => {
-      const service = (window as WindowWithPip).documentPictureInPicture
-      if (service === undefined || typeof service.requestWindow !== 'function') {
-        setPipError('当前浏览器不支持独立窗口，请使用 Edge 或 Chrome')
+      setPipError(null)
+      const box = geometryRef.current
+      if (popupMode) {
+        // A normal window comes with native minimise/maximise controls, at the
+        // cost of always-on-top. Browsers may ignore the geometry hints.
+        const win = window.open('', 'dsh-session-map-detached',
+          'popup=yes,width=' + Math.round(box.width) + ',height=' + Math.round(box.height)
+          + ',left=' + Math.round(box.left) + ',top=' + Math.round(box.top))
+        if (win === null) {
+          setPipError('弹窗被浏览器拦截，请允许本站弹窗后重试')
+          return
+        }
+        mountDetached(win)
         return
       }
-      setPipError(null)
+      const service = (window as WindowWithPip).documentPictureInPicture
+      if (service === undefined || typeof service.requestWindow !== 'function') {
+        setPipError('当前浏览器不支持置顶独立窗口，可在设置里改用普通弹窗')
+        return
+      }
       // Transient activation dies across an await, so request first.
       void service.requestWindow({
-        width: Math.round(geometryRef.current.width),
-        height: Math.round(geometryRef.current.height),
+        width: Math.round(box.width),
+        height: Math.round(box.height),
       }).then(win => {
-        copyPageStyles(win)
-        const host = win.document.createElement('div')
-        host.id = 'dsm-pip-root'
-        host.className = 'dsmFloat__body'
-        win.document.body.appendChild(host)
-        const root = createRoot(host)
-        root.render(React.createElement(DetachedBody, { MapBody, bodyProps, onReturn: closeDetached }))
-        pipRef.current = { win, root, host }
-        setDetached(true)
-        win.addEventListener('pagehide', () => { cleanupPip(win) })
+        mountDetached(win)
       }).catch(cause => {
         setPipError('打开独立窗口失败：' + String(cause))
       })
@@ -500,9 +521,13 @@ export function createFloatingMap(
           {
             type: 'button',
             className: 'dsmFloat__headBtn',
-            title: detached ? '回到页面内的悬浮图谱' : '在独立窗口中显示（可拖到浏览器外）',
+            title: detached
+              ? '回到页面内的悬浮图谱'
+              : popupMode
+                ? '在普通弹窗中显示（可最小化/最大化，不置顶）'
+                : '在置顶独立窗口中显示（可拖到浏览器外）',
             'aria-label': detached ? '回到页面内的悬浮图谱' : '在独立窗口中显示',
-            disabled: !detached && !pipSupported(),
+            disabled: !detached && !popupMode && !pipSupported(),
             onClick: detached ? closeDetached : openDetached,
           },
           detached ? '⌂' : '⧉',

@@ -9,7 +9,7 @@
  * @module dsh-session-map/session-map/settings
  */
 import * as React from 'react'
-import { useDirectoryPrefs, useFloatMode, usePinMap, useReuseTab, useSidebarButton, useWheelMode } from './prefs'
+import { useDetachedPopup, useDirectoryPrefs, useFloatMode, usePinMap, useReuseTab, useSidebarButton, useWheelMode } from './prefs'
 
 /** Page-local styles, scoped to `dsmSet` so no other surface inherits them. */
 const CSS = `
@@ -276,6 +276,7 @@ export function SessionMapSettings(): React.ReactElement {
   const [sidebarButton, setSidebarButton] = useSidebarButton()
   const [wheelMode, setWheelMode] = useWheelMode()
   const [reuseTab, setReuseTab] = useReuseTab()
+  const [detachedPopup, setDetachedPopup] = useDetachedPopup()
 
   return React.createElement(
     'div',
@@ -304,6 +305,12 @@ export function SessionMapSettings(): React.ReactElement {
       '开启后在图谱里双击会话节点跳转时，复用当前标签页（标签栏长度不变），不会为跨会话跳转新开一个标签；关闭后每跳到一个新会话就新建标签页。需要安装 dsh-tab-bar 才生效，未安装时按普通方式打开。',
       reuseTab,
       next => { setReuseTab(next) },
+    ),
+    switchRow(
+      '独立窗口使用普通弹窗',
+      '默认关闭，使用置顶的画中画窗口（浏览器限制其大小，不能任务栏最小化）。开启后改为普通弹窗：有系统标题栏，可以自己最小化到任务栏、最大化铺满屏幕，但不会被其它窗口置顶；可能被浏览器弹窗拦截，需允许本站弹窗。',
+      detachedPopup,
+      next => { setDetachedPopup(next) },
     ),
     switchRow(
       '左侧栏显示会话图谱按钮',

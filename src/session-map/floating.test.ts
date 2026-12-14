@@ -30,6 +30,9 @@ import {
   REUSE_TAB_EVENT,
   loadReuseTab,
   storeReuseTab,
+  DETACHED_POPUP_EVENT,
+  loadDetachedPopup,
+  storeDetachedPopup,
 } from './prefs'
 
 /** A minimal localStorage face over a Map. */
@@ -152,5 +155,15 @@ describe('floating map preferences', () => {
     expect(dispatched.some(event => event instanceof Event && event.type === REUSE_TAB_EVENT)).toBe(true)
     storeReuseTab(true)
     expect(loadReuseTab()).toBe(true)
+  })
+
+  it('keeps the always-on-top PiP window as the detached default', () => {
+    expect(loadDetachedPopup()).toBe(false)
+    storeDetachedPopup(true)
+    expect(loadDetachedPopup()).toBe(true)
+    const dispatched = vi.mocked(window.dispatchEvent).mock.calls.map(call => call[0])
+    expect(dispatched.some(event => event instanceof Event && event.type === DETACHED_POPUP_EVENT)).toBe(true)
+    storeDetachedPopup(false)
+    expect(loadDetachedPopup()).toBe(false)
   })
 })

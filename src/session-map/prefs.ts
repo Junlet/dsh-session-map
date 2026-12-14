@@ -498,3 +498,60 @@ export function useReuseTab(): [boolean, (next: boolean) => void] {
   }, [])
   return [enabled, update]
 }
+
+/** Browser-local key for the detached window implementation. */
+export const DETACHED_POPUP_KEY = 'dsh.session-map.detachedPopup'
+
+/** Window event that announces a detached-window mode change in this tab. */
+export const DETACHED_POPUP_EVENT = 'dsh-session-map:detached-popup'
+
+/** Shipped mode: an always-on-top Document Picture-in-Picture window. */
+export const DEFAULT_DETACHED_POPUP = false
+
+/**
+ * Read this browser's detached-window preference.
+ * @returns true for a normal popup, false for Document PiP.
+ */
+export function loadDetachedPopup(): boolean {
+  if (typeof localStorage === 'undefined') return DEFAULT_DETACHED_POPUP
+  try {
+    const raw = localStorage.getItem(DETACHED_POPUP_KEY)
+    return raw === null ? DEFAULT_DETACHED_POPUP : raw !== 'false'
+  } catch {
+    return DEFAULT_DETACHED_POPUP
+  }
+}
+
+/**
+ * Persist the detached-window preference and wake every mounted overlay.
+ * @param enabled - whether to use a normal popup instead of PiP.
+ */
+export function storeDetachedPopup(enabled: boolean): void {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(DETACHED_POPUP_KEY, enabled ? 'true' : 'false')
+    } catch {
+      // The in-memory value still drives this page.
+    }
+  }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(DETACHED_POPUP_EVENT))
+}
+
+/** Subscribe to the detached-window preference. */
+export function useDetachedPopup(): [boolean, (next: boolean) => void] {
+  const [enabled, setEnabled] = React.useState<boolean>(loadDetachedPopup)
+  React.useEffect(() => {
+    const sync = (): void => { setEnabled(loadDetachedPopup()) }
+    window.addEventListener(DETACHED_POPUP_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener(DETACHED_POPUP_EVENT, sync)
+      window.removeEventListener('storage', sync)
+    }
+  }, [])
+  const update = React.useCallback((next: boolean): void => {
+    storeDetachedPopup(next)
+    setEnabled(next)
+  }, [])
+  return [enabled, update]
+}
