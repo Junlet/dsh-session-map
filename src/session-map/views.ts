@@ -1601,6 +1601,7 @@ export function createMapView(
       const prompt = node.prompt.trim()
       const token = ++jumpTokenRef.current
       let attempts = 0
+      let olderClicks = 0
       const scroll = (): void => {
         if (token !== jumpTokenRef.current) return
         attempts += 1
@@ -1609,22 +1610,29 @@ export function createMapView(
           if (attempts < 40) window.setTimeout(scroll, 150)
           return
         }
+        // The conversation tags each rendered turn with `data-chat-turn`, so
+        // prefer that exact anchor over matching prompt text, which may be
+        // collapsed or abbreviated in the row.
+        let hit: HTMLElement | undefined = document.querySelector<HTMLElement>(
+          '[data-chat-anchor-key][data-chat-turn="' + turn + '"]',
+        ) ?? undefined
         const normalize = (value: string): string => value.replace(/\s+/g, ' ').trim()
         const needle = normalize(prompt).slice(0, 40)
-        let hit: HTMLElement | undefined
-        if (needle !== '') {
+        if (hit === undefined && needle !== '') {
           hit = rows.find(row => normalize(row.textContent ?? '').includes(needle))
         }
-        // A long conversation loads its history in pages: an old turn has no
-        // anchor row until the earlier pages are pulled in. Page them in and
-        // retry, exactly like the conversation's own turn rail does.
-        if (hit === undefined && needle !== '' && attempts < 20) {
+        // A long conversation loads its history in pages. Page in a few times
+        // at most: an always-enabled "load older" control would otherwise be
+        // clicked on every retry and keep flashing the composer without ever
+        // reaching the anchor.
+        if (hit === undefined && needle !== '' && olderClicks < 3 && attempts < 20) {
           const scrollport = document.querySelector('[data-conversation-scroll]')
           const older = scrollport === null
             ? undefined
             : Array.from(scrollport.querySelectorAll<HTMLButtonElement>('button')).find(button =>
               !button.disabled && /加载|更早|older/i.test((button.textContent ?? '').trim()))
           if (older !== undefined) {
+            olderClicks += 1
             older.click()
             window.setTimeout(scroll, 450)
             return
