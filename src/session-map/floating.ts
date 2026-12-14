@@ -252,6 +252,63 @@ function copyPageStyles(pipWindow: Window): void {
   pipDoc.title = '会话图谱'
 }
 
+interface DetachedBodyProps {
+  readonly MapBody: (props: SessionViewProps) => React.ReactElement
+  readonly bodyProps: SessionViewProps
+  readonly onReturn: () => void
+}
+
+/**
+ * The detached window's own chrome. Folding only hides the canvas so its fiber
+ * and view transform survive; the browser's PiP window size is fixed, so there
+ * is no native minimise to call.
+ * @param props - the shared canvas and the action that returns to the page.
+ * @returns the window's full-height body.
+ */
+function DetachedBody(props: DetachedBodyProps): React.ReactElement {
+  const [minimized, setMinimized] = React.useState(false)
+  return React.createElement(
+    'div',
+    { className: 'dsmPip', 'data-minimized': minimized ? 'true' : undefined },
+    React.createElement(
+      'div',
+      { className: 'dsmPip__head' },
+      React.createElement('span', { className: 'dsmFloat__grip' }, '⠿'),
+      React.createElement('span', { className: 'dsmFloat__title' }, '会话图谱 · 独立窗口'),
+      React.createElement('span', { className: 'dsmFloat__spacer' }),
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: 'dsmFloat__headBtn',
+          title: minimized ? '展开图谱' : '最小化图谱（保持视图）',
+          'aria-label': minimized ? '展开图谱' : '最小化图谱',
+          onClick: () => { setMinimized(!minimized) },
+        },
+        minimized ? '▢' : '–',
+      ),
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: 'dsmFloat__headBtn',
+          title: '关闭独立窗口，回到页面内图谱',
+          'aria-label': '回到页面内图谱',
+          onClick: props.onReturn,
+        },
+        '⌂',
+      ),
+    ),
+    minimized
+      ? React.createElement('div', { className: 'dsmFloat__detached' }, '已最小化，点 ▢ 展开图谱')
+      : React.createElement(
+        'div',
+        { className: 'dsmFloat__body' },
+        React.createElement(props.MapBody, props.bodyProps),
+      ),
+  )
+}
+
 /**
  * Build the root-scope overlay component.
  *
@@ -320,7 +377,7 @@ export function createFloatingMap(
         host.className = 'dsmFloat__body'
         win.document.body.appendChild(host)
         const root = createRoot(host)
-        root.render(React.createElement(MapBody, bodyProps))
+        root.render(React.createElement(DetachedBody, { MapBody, bodyProps, onReturn: closeDetached }))
         pipRef.current = { win, root, host }
         setDetached(true)
         win.addEventListener('pagehide', () => { cleanupPip(win) })
@@ -333,8 +390,8 @@ export function createFloatingMap(
     // rendering the same root keeps its fiber and therefore its view transform.
     React.useEffect(() => {
       const held = pipRef.current
-      if (held !== null) held.root.render(React.createElement(MapBody, bodyProps))
-    }, [bodyProps, MapBody])
+      if (held !== null) held.root.render(React.createElement(DetachedBody, { MapBody, bodyProps, onReturn: closeDetached }))
+    }, [bodyProps, MapBody, closeDetached])
 
     // Closing the page panel or leaving floating mode must not strand a window.
     React.useEffect(() => {
@@ -399,8 +456,9 @@ export function createFloatingMap(
       setDragging(true)
     }
 
-    // Hooks above must run on every render; the visual body can stay absent.
-    if (!enabled || !open) return React.createElement(React.Fragment)
+    // Hooks above must run on every render. While the detached window owns the
+    // canvas, the page panel is removed completely instead of holding a slot.
+    if (!enabled || !open || detached) return React.createElement(React.Fragment)
 
     // Edge/corner hit areas. Only the bottom-right corner keeps the old
     // generic grip; every other side is draggable too.
@@ -472,15 +530,13 @@ export function createFloatingMap(
           '×',
         ),
       ),
-      // The detached window owns its own React root; the page copy is removed
-      // so only one canvas writes the shared view cache at a time.
-      detached
-        ? React.createElement('div', { className: 'dsmFloat__detached' }, '图谱已在独立窗口显示，点标题栏 ⌂ 回到这里')
-        : React.createElement(
-          'div',
-          { className: 'dsmFloat__body', style: minimized ? { display: 'none' } : undefined },
-          React.createElement(MapBody, bodyProps),
-        ),
+      // Kept in the tree while folded: unmounting would reset zoom and pan.
+      // The detached case returns earlier, so only one canvas renders here.
+      React.createElement(
+        'div',
+        { className: 'dsmFloat__body', style: minimized ? { display: 'none' } : undefined },
+        React.createElement(MapBody, bodyProps),
+      ),
       ...edges.map(edge => React.createElement('div', {
         key: edge.kind,
         className: 'dsmFloat__edge dsmFloat__edge--' + edge.cls,
