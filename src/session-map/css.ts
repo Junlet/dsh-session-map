@@ -186,6 +186,10 @@ export const CSS = `
   cursor: pointer;
   user-select: none;
 }
+.dsm__toggle input {
+  margin: 0;
+  accent-color: var(--dsw-alias-brand-primary);
+}
 /* The canvas-scope switch: one segmented control whose active option is filled,
    because "which Sessions am I looking at" is a state the bar has to state. */
 .dsm__seg {
@@ -473,6 +477,10 @@ export const CSS = `
   line-height: 15px;
 }
 .dsm__node[data-kind='head'] .dsm__prompt { color: var(--dsw-alias-label-secondary); }
+.dsm__node[data-placeholder='true'] .dsm__prompt {
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  font-style: italic;
+}
 .dsm__branch {
   position: absolute;
   top: 4px;

@@ -370,18 +370,18 @@ export const DEFAULT_MAP_DIRECTION: TreeDirection = 'vertical'
 export const DEFAULT_FOLD_RUNS = true
 
 /**
- * Whether each Session collapses to a single head chip by default. The reader
- * arrives with full turn chains, as before; the toolbar switch asks for the
- * branch-only view where a long conversation takes just one box.
+ * Whether the branch-tree view is on by default. The reader arrives with full
+ * turn chains; the toolbar switch collapses each straight stretch between
+ * forks into one overview card while keeping the fork points themselves.
  */
-export const DEFAULT_COMPACT = false
+export const DEFAULT_BRANCH_TREE = false
 
 /** What the toolbar's switches and the per-run fold overrides hold. */
 export interface MapFlags {
   readonly scope: Flag<MapScope>
   readonly direction: Flag<TreeDirection>
   readonly foldRuns: Flag<boolean>
-  readonly compact: Flag<boolean>
+  readonly branchTree: Flag<boolean>
   readonly expandedRuns: Flag<Set<string>>
   readonly hideSubagents: Flag<boolean>
   readonly hideArchived: Flag<boolean>
@@ -1125,8 +1125,11 @@ export function createMapView(
 
     const [scope, setScope] = useFlag(flags.scope)
     const [direction, setDirection] = useFlag(flags.direction)
+    // Native radios group by `name` across the whole document. Several map
+    // seats can be mounted at once, so each view needs its own radio group.
+    const directionRadioName = React.useId()
     const [foldRuns, setFoldRuns] = useFlag(flags.foldRuns)
-    const [compact, setCompact] = useFlag(flags.compact)
+    const [branchTree, setBranchTree] = useFlag(flags.branchTree)
     const [expandedRuns, setExpandedRuns] = useFlag(flags.expandedRuns)
     const [hideSubagents, setHideSubagents] = useFlag(flags.hideSubagents)
     const [hideArchived, setHideArchived] = useFlag(flags.hideArchived)
@@ -1284,8 +1287,8 @@ export function createMapView(
       createdAtById,
       forkParents,
       archivedSet,
-      compact,
-    ), [visibleIds, byId, workspaces, hideSubagents, foldRuns, compact, expandedRuns, scopeSessionId, direction, turnMessages, createdAtById, forkParents, archivedSet])
+      branchTree,
+    ), [visibleIds, byId, workspaces, hideSubagents, foldRuns, branchTree, expandedRuns, scopeSessionId, direction, turnMessages, createdAtById, forkParents, archivedSet])
 
     // The projection read is an optional controller capability. Current builds
     // publish the Session list as a summary that omits `turnOutline` (the unit
@@ -1423,7 +1426,7 @@ export function createMapView(
     React.useLayoutEffect(() => {
       if (restoresView) return
       setPlaced(false)
-    }, [foldRuns, compact, hideSubagents, hideArchived, scope, direction, restoresView])
+    }, [foldRuns, branchTree, hideSubagents, hideArchived, scope, direction, restoresView])
 
     React.useLayoutEffect(() => {
       if (placed || (restoresView && viewCache.current !== undefined) || graph.nodes.length === 0) return
@@ -2251,17 +2254,32 @@ export function createMapView(
           'div',
           { className: 'dsm__viewsPanel' },
           React.createElement(
-            'span',
-            { className: 'dsm__seg', role: 'group', 'aria-label': '树的生长方向' },
-            segmentOption(
-              '竖向',
-              direction === 'vertical',
-              '会话树自上而下：子轮次在父轮次下方，分叉在两侧展开',
-              () => { setDirection('vertical') },
-            ),
-            segmentOption('横向', direction === 'horizontal', '会话树自左向右：子轮次在父轮次右侧', () => {
-              setDirection('horizontal')
+            'label',
+            {
+              className: 'dsm__toggle',
+              title: '会话树自上而下：子轮次在父轮次下方，分叉在两侧展开',
+            },
+            React.createElement('input', {
+              type: 'radio',
+              name: directionRadioName,
+              checked: direction === 'vertical',
+              onChange: () => { setDirection('vertical') },
             }),
+            '竖向',
+          ),
+          React.createElement(
+            'label',
+            {
+              className: 'dsm__toggle',
+              title: '会话树自左向右：子轮次在父轮次右侧',
+            },
+            React.createElement('input', {
+              type: 'radio',
+              name: directionRadioName,
+              checked: direction === 'horizontal',
+              onChange: () => { setDirection('horizontal') },
+            }),
+            '横向',
           ),
           React.createElement(
             'label',
@@ -2280,14 +2298,14 @@ export function createMapView(
             'label',
             {
               className: 'dsm__toggle',
-              title: '每个会话只显示一个结点框，不再铺开一长串轮次；双击结点仍可进入该会话',
+              title: '把每个分叉点前后的连续轮次各收起为一个概览结点；分叉点保留，双击结点仍可进入会话',
             },
             React.createElement('input', {
               type: 'checkbox',
-              checked: compact,
-              onChange: event => { setCompact(event.currentTarget.checked) },
+              checked: branchTree,
+              onChange: event => { setBranchTree(event.currentTarget.checked) },
             }),
-            '仅显示分支',
+            '分支树视图',
           ),
           React.createElement(
             'label',
@@ -2326,12 +2344,16 @@ export function createMapView(
       React.createElement(
         'button',
         {
-          type: 'button', className: 'dsm__btn dsm__iconBtn', title: '适应窗口', 'aria-label': '适应窗口', onClick: fit,
+          type: 'button', className: 'dsm__btn dsm__iconBtn', title: '适应窗口（缩放至全览）', 'aria-label': '适应窗口', onClick: fit,
         },
         React.createElement('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true' },
+          React.createElement('rect', {
+            x: 2, y: 2, width: 12, height: 12, rx: 2,
+            fill: 'none', stroke: 'currentColor', strokeWidth: 1.1, strokeDasharray: '2 2',
+          }),
           React.createElement('path', {
-            d: 'M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4',
-            fill: 'none', stroke: 'currentColor', strokeWidth: 1.5,
+            d: 'M4.5 4.5L6.6 6.6M6.6 6.6H4.4M6.6 6.6V4.4M11.5 4.5L9.4 6.6M9.4 6.6h2.2M9.4 6.6V4.4M4.5 11.5L6.6 9.4M6.6 9.4H4.4M6.6 9.4v2.2M11.5 11.5L9.4 9.4M9.4 9.4h2.2M9.4 9.4v2.2',
+            fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
           }),
         ),
       ),
@@ -2389,14 +2411,15 @@ export function createMapView(
               width: MARKER_W + 'px',
               height: MARKER_H + 'px',
             },
-            title: '展开这条直链中间的 ' + String(marker.count) + ' 条用户输入',
+            title: marker.title,
             onClick: () => { openRun(marker.runKey) },
           },
-          '+ ' + String(marker.count) + ' 条输入',
+          marker.label,
         )),
         graph.nodes.map(node => {
           const session = graph.sessionsById[node.sessionId]
           if (session === undefined) return null
+          const isPlaceholder = node.placeholder === true
           const status = session.running ? '运行中' : session.completed ? '已完成' : '空闲'
           const state = session.running ? 'running' : session.completed ? 'completed' : 'idle'
           const isCurrent = node.sessionId === current
@@ -2408,28 +2431,36 @@ export function createMapView(
           const hiddenNote = node.hiddenInherited > 0
             ? '继承 ' + String(node.hiddenInherited) + ' 轮（父会话已隐藏）'
             : ''
-          const titleLines: string[] = node.kind === 'head'
+          const titleLines: string[] = isPlaceholder
             ? [
-              session.title,
-              '会话' + String(session.ordinal) + ' · ' + status + (session.subagent ? ' · 子代理' : '') + badges,
-              session.outlineMissing ? '轮次投影未加载' : '尚无自己的用户输入',
-              hiddenNote,
-            ]
-            : [
-              (node.turn === null ? '' : '#' + String(node.turn) + ' ')
-                + (node.prompt === '' ? '(无提示预览)' : node.prompt),
-              node.response,
+              '主干无后续输入（占位结点）',
               '会话' + String(session.ordinal) + ' · ' + session.title,
               status + (session.subagent ? ' · 子代理' : '') + badges,
-              node.hiddenInherited > 0 ? hiddenNote : '',
             ]
+            : node.kind === 'head'
+              ? [
+                session.title,
+                '会话' + String(session.ordinal) + ' · ' + status + (session.subagent ? ' · 子代理' : '') + badges,
+                session.outlineMissing ? '轮次投影未加载' : '尚无自己的用户输入',
+                hiddenNote,
+              ]
+              : [
+                (node.turn === null ? '' : '#' + String(node.turn) + ' ')
+                  + (node.prompt === '' ? '(无提示预览)' : node.prompt),
+                node.response,
+                '会话' + String(session.ordinal) + ' · ' + session.title,
+                status + (session.subagent ? ' · 子代理' : '') + badges,
+                node.hiddenInherited > 0 ? hiddenNote : '',
+              ]
           const isSelected = node.sessionId === selectedSessionId
           titleLines.push('单击：选中并在底部输入对话' + '\n双击：在当前标签页跳到该次对话\n右键：操作菜单')
           const title = titleLines.filter(line => line !== '').join('\n')
-          const prompt = node.kind === 'head'
-            ? (session.outlineMissing ? '投影未加载' : hiddenNote !== '' ? hiddenNote : '尚无输入')
-            : (node.turn === null ? '' : '#' + String(node.turn) + ' ')
-              + (node.prompt === '' ? '(无提示预览)' : node.prompt)
+          const prompt = isPlaceholder
+            ? '主干无后续'
+            : node.kind === 'head'
+              ? (session.outlineMissing ? '投影未加载' : hiddenNote !== '' ? hiddenNote : '尚无输入')
+              : (node.turn === null ? '' : '#' + String(node.turn) + ' ')
+                + (node.prompt === '' ? '(无提示预览)' : node.prompt)
           return React.createElement(
             'button',
             {
@@ -2438,6 +2469,7 @@ export function createMapView(
               'data-dsm-hit': 'node',
               'data-kind': node.kind,
               'data-head': node.isHead ? 'true' : 'false',
+              'data-placeholder': isPlaceholder ? 'true' : 'false',
               'data-tone': String(session.tone),
               'data-current': isCurrent ? 'true' : 'false',
               'data-on-current-path': onCurrentPath ? 'true' : 'false',

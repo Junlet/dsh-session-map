@@ -12,7 +12,7 @@ import { createFlag } from './flags'
 import { MAP_KIND, OVERVIEW_KIND } from './constants'
 import {
   createMapView,
-  DEFAULT_COMPACT,
+  DEFAULT_BRANCH_TREE,
   DEFAULT_FOLD_RUNS,
   lineageScanSessionIds,
   outlineReadStateOf,
@@ -89,7 +89,7 @@ function renderCanvas(
     scope: createFlag('current'),
     direction: createFlag('vertical'),
     foldRuns: createFlag(options.foldRuns ?? DEFAULT_FOLD_RUNS),
-    compact: createFlag(DEFAULT_COMPACT),
+    branchTree: createFlag(DEFAULT_BRANCH_TREE),
     expandedRuns: createFlag(new Set<string>()),
     hideSubagents: createFlag(false),
     hideArchived: createFlag(false),
@@ -132,8 +132,19 @@ describe('canvas rendering', () => {
     expect(html).toContain('dsm__tagText">child</span>')
     expect(html).toContain('尚无输入')
     expect(html).toContain('data-kind="head"')
+    expect(html).toContain('data-placeholder="true"')
+    expect(html).toContain('主干无后续')
     expect(html).not.toContain('dsm__bead')
-    expect(cardCount(html)).toBe(3)
+    expect(cardCount(html)).toBe(4)
+  })
+
+  it('renders the direction switch as radio options in the view panel', () => {
+    const html = renderCanvas([summary('root', [turn(1, 'r1')])])
+
+    expect(html).toContain('type="radio"')
+    expect(html).toContain('>竖向</label>')
+    expect(html).toContain('>横向</label>')
+    expect(html).not.toContain('aria-label="树的生长方向"')
   })
 
   it('renders a folded long run and its plus count', () => {
@@ -175,7 +186,8 @@ describe('canvas rendering', () => {
     expect(html).toContain('1 棵树')
     expect(html).toContain('dsm__tagText">root</span>')
     expect(html).toContain('dsm__tagText">fork</span>')
-    expect(cardCount(html)).toBe(3)
+    expect(html).toContain('主干无后续')
+    expect(cardCount(html)).toBe(4)
   })
 })
 

@@ -63,7 +63,7 @@ import {
   createMapLauncher,
   createMapView,
   createOverviewTab,
-  DEFAULT_COMPACT,
+  DEFAULT_BRANCH_TREE,
   DEFAULT_FOLD_RUNS,
   DEFAULT_MAP_DIRECTION,
   DEFAULT_MAP_SCOPE,
@@ -81,9 +81,18 @@ export const name = '@xiguazhiprince/dsh-session-map'
 /** Hard dependency: there is nothing to register into before the slot registry exists. */
 export const inject = ['slots']
 
-/** Workspace navigation, as far as opening one Session needs. */
+/**
+ * Workspace navigation, as far as the map needs it.
+ *
+ * Archive/restore MUST go through the UI wrapper, not the raw Workspace
+ * Controller: the wrapper clears the main Session reference after archiving.
+ * Without that, the archived Session stays attached in the host process and
+ * the session-archive plugin disables its delete button with "still in use".
+ */
 interface UiWorkspaceService {
   openSession(sessionId: string): void
+  archiveSession?(sessionId: string, options?: { readonly stopActivity?: boolean }): Promise<void>
+  unarchiveSession?(sessionId: string): Promise<void>
 }
 
 /** Session Controller navigation, the fallback when the Workspace UI is absent. */
@@ -302,7 +311,7 @@ export function apply(ctx: Context): void {
   // Long straight runs fold their middle stretch by default; expanding one is a
   // per-run override, and the toolbar switch asks for every turn at once.
   const foldRunsFlag = createFlag(DEFAULT_FOLD_RUNS)
-  const compactFlag = createFlag(DEFAULT_COMPACT)
+  const branchTreeFlag = createFlag(DEFAULT_BRANCH_TREE)
   const expandedRunsFlag = createFlag(new Set<string>())
   const hideSubagentsFlag = createFlag(true)
   // Archived Sessions stay visible (grey) by default: archiving is a directory
@@ -313,7 +322,7 @@ export function apply(ctx: Context): void {
     scope: scopeFlag,
     direction: directionFlag,
     foldRuns: foldRunsFlag,
-    compact: compactFlag,
+    branchTree: branchTreeFlag,
     expandedRuns: expandedRunsFlag,
     hideSubagents: hideSubagentsFlag,
     hideArchived: hideArchivedFlag,
@@ -337,14 +346,24 @@ export function apply(ctx: Context): void {
     // Only the loaded event windows can add steering inputs to the outline;
     // the canvas reads the current Session and its ancestors, then releases.
     sessions: () => lookup<SessionEventsFace>(ctx, 'sessions'),
-    // Archive commands live on the Workspace controller, not the Session one:
-    // archiving only removes a Session from directory grouping surfaces.
+    // Archive commands live on the Workspace controller, but the UI wrapper is
+    // the safe route: it also clears the main reference when the archived
+    // Session is the one currently shown, releasing the host attachment that
+    // would otherwise keep the archive plugin's delete button disabled.
     archiveSession: (sessionId) => {
+      const uiWorkspace = lookup<UiWorkspaceService>(ctx, 'uiWorkspace')
+      if (uiWorkspace !== undefined && typeof uiWorkspace.archiveSession === 'function') {
+        return uiWorkspace.archiveSession(sessionId)
+      }
       const workspaces = lookup<WorkspaceSessionService>(ctx, 'workspaces')
       if (workspaces === undefined) return Promise.reject(new Error('工作区归档服务不可用'))
       return workspaces.archiveSession(sessionId)
     },
     unarchiveSession: (sessionId) => {
+      const uiWorkspace = lookup<UiWorkspaceService>(ctx, 'uiWorkspace')
+      if (uiWorkspace !== undefined && typeof uiWorkspace.unarchiveSession === 'function') {
+        return uiWorkspace.unarchiveSession(sessionId)
+      }
       const workspaces = lookup<WorkspaceSessionService>(ctx, 'workspaces')
       if (workspaces === undefined) return Promise.reject(new Error('工作区归档服务不可用'))
       return workspaces.unarchiveSession(sessionId)

@@ -168,6 +168,8 @@ export interface GraphNode {
   hiddenInherited: number
   /** This Session's outline projection was absent. */
   readonly outlineMissing: boolean
+  /** Synthetic card marking where a trunk would continue after a fork. */
+  readonly placeholder?: boolean
   band: number
   x: number
   y: number
@@ -223,6 +225,10 @@ export interface GraphMarker {
   readonly count: number
   readonly x: number
   readonly y: number
+  /** Short caption drawn on the capsule. */
+  readonly label: string
+  /** Tooltip explaining what the capsule expands. */
+  readonly title: string
 }
 
 /** One tree's caption. */
@@ -854,8 +860,11 @@ interface FoldPlan {
   readonly runKey: string
   readonly count: number
   readonly head: GraphNode
-  readonly tail: GraphNode
+  /** Absent when the capsule trails the last visible card of a run. */
+  readonly tail?: GraphNode
   gap: number
+  readonly label: string
+  readonly title: string
 }
 
 /**
@@ -877,9 +886,9 @@ interface FoldPlan {
  * the Host ledger kept; empty when the Host route is unavailable.
  * @param archivedSessionIds - Sessions the Workspace archive set holds; their
  * branches are drawn muted.
- * @param compact - draw one head chip per Session instead of its whole turn
- * chain; lineage is still inferred from the full outline, only the drawn nodes
- * collapse.
+ * @param branchTree - keep one overview card for the straight stretch before
+ * and after each fork, while keeping the fork turn itself. Lineage is still
+ * inferred from the full outline; only the drawn nodes collapse.
  * @returns the positioned graph.
  */
 export function buildGraph(
@@ -895,7 +904,7 @@ export function buildGraph(
   createdAtById: Readonly<Record<string, number>> = {},
   forkParents: Readonly<Record<string, string>> = {},
   archivedSessionIds: ReadonlySet<string> = EMPTY_ARCHIVED,
-  compact = false,
+  branchTree = false,
 ): Graph {
   // Outline reads are shared by the lineage inference (which needs the whole
   // list) and the canvas (which draws the scoped part of it).
@@ -985,9 +994,9 @@ export function buildGraph(
       id,
       summary,
       title: sessionLabel(summary, id),
-      // In compact mode the whole Session projects to a single head chip;
-      // lineage above still used the real outline, so tree shape is preserved.
-      outline: compact ? [] : outline.entries,
+      // The full outline still drives lineage and fold boundaries. The
+      // branch-tree switch collapses what is drawn, not what is inferred.
+      outline: outline.entries,
       outlineMissing: outline.missing,
       archived: archivedSessionIds.has(id),
       directParentId: summary.parentId ?? mappedParentId ?? inferredParentId,
@@ -1086,6 +1095,11 @@ export function buildGraph(
   }
   const headChipId = (sessionId: string): string => {
     const id = 'head:' + sessionId
+    usedNodeIds.add(id)
+    return id
+  }
+  const placeholderId = (sessionId: string): string => {
+    const id = 'placeholder:' + sessionId
     usedNodeIds.add(id)
     return id
   }
@@ -1282,6 +1296,37 @@ export function buildGraph(
     processed.add(plan.id)
   }
 
+  // A Session that forked at its very last turn has no card of its own beyond
+  // the fork. Give the trunk a synthetic continuation so the reader can still
+  // see where the parent Session would go on, next to its branches. It is a
+  // layout-only card: it carries no turn and is not a Session head.
+  for (const plan of ordered) {
+    const own = plan.ownNodes
+    const tail = own[own.length - 1]
+    if (tail === undefined || (forkChildrenOf[tail.id]?.length ?? 0) === 0) continue
+    const placeholder: GraphNode = {
+      id: placeholderId(plan.id),
+      kind: 'head',
+      sessionId: plan.id,
+      turn: null,
+      seq: undefined,
+      prompt: '主干无后续',
+      response: '',
+      isHead: false,
+      forkCount: 0,
+      parentId: undefined,
+      hiddenInherited: 0,
+      outlineMissing: false,
+      placeholder: true,
+      band: 0,
+      x: 0,
+      y: 0,
+      outAlong: 0,
+    }
+    own.push(placeholder)
+    allNodes.push(placeholder)
+  }
+
   const axis = direction === 'vertical' ? DOWNWARD : RIGHTWARD
   const markerAlong = axis.vertical ? MARKER_H : MARKER_W
   const markerAcross = axis.vertical ? MARKER_W : MARKER_H
@@ -1289,8 +1334,10 @@ export function buildGraph(
 
   // Fold each Session's own chain independently. A run ends at a fork turn (it
   // must stay visible) or at the Session's last turn; the next run starts right
-  // after the fork turn. Only the middle of a run is hidden, never a head, a
-  // fork point, or a tail.
+  // after the fork turn. In branch-tree mode every such run collapses to one
+  // overview card: the run before a fork keeps its first card and the fork
+  // card, and the run after it keeps its first card. A trailing capsule marks
+  // the turns omitted after that last card.
   const hiddenNodes = new Set<string>()
   const folds: FoldPlan[] = []
   const foldByHead: Record<string, FoldPlan> = {}
@@ -1308,8 +1355,41 @@ export function buildGraph(
         if ((forkChildrenOf[current.id]?.length ?? 0) > 0) break
         end += 1
       }
+      const last = own[end]
+      if (last === undefined) break
       const length = end - start + 1
       const runKey = runKeyOf(first)
+      const endsAtFork = (forkChildrenOf[last.id]?.length ?? 0) > 0
+
+      if (branchTree && length > 1 && !expandedRuns.has(runKey)) {
+        // The first card carries the Session tag; a fork card is where child
+        // Sessions attach. Both stay, the rest of the straight stretch folds.
+        const forkCard = endsAtFork ? last : undefined
+        const hiddenTo = forkCard === undefined ? end : end - 1
+        let hiddenCount = 0
+        for (let index = start + 1; index <= hiddenTo; index += 1) {
+          const node = own[index]
+          if (node === undefined) continue
+          hiddenNodes.add(node.id)
+          hiddenCount += 1
+        }
+        if (hiddenCount > 0) {
+          const fold: FoldPlan = {
+            runKey,
+            count: hiddenCount,
+            head: first,
+            ...(forkCard === undefined ? {} : { tail: forkCard }),
+            gap: runGap,
+            label: '+ ' + String(hiddenCount) + ' 轮次',
+            title: '展开这段分支链里的 ' + String(hiddenCount) + ' 个轮次',
+          }
+          folds.push(fold)
+          foldByHead[first.id] = fold
+        }
+        start = end + 1
+        continue
+      }
+
       if (foldRuns && length > RUN_FOLD_MIN && !expandedRuns.has(runKey)) {
         const keepHead = Math.min(RUN_KEEP_HEAD, length)
         const keepTail = Math.min(RUN_KEEP_TAIL, Math.max(0, length - keepHead))
@@ -1330,6 +1410,8 @@ export function buildGraph(
             head: visibleHead,
             tail: visibleTail,
             gap: runGap,
+            label: '+ ' + String(hiddenCount) + ' 条输入',
+            title: '展开这条直链中间的 ' + String(hiddenCount) + ' 条用户输入',
           }
           folds.push(fold)
           foldByHead[visibleHead.id] = fold
@@ -1477,7 +1559,10 @@ export function buildGraph(
       count: fold.count,
       x: box.x,
       y: box.y,
+      label: fold.label,
+      title: fold.title,
     })
+    if (along + markerAlong > alongMax) alongMax = along + markerAlong
   }
 
   // Chain edges connect consecutive visible turns of the same Session; a folded

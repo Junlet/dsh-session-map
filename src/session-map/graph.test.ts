@@ -66,7 +66,7 @@ function build(
     readonly messages?: Readonly<Record<string, readonly TurnMessage[]>>
     readonly createdAt?: Readonly<Record<string, number>>
     readonly forkParents?: Readonly<Record<string, string>>
-    readonly compact?: boolean
+    readonly branchTree?: boolean
   } = {},
 ): Graph {
   const { ids, byId } = listing(summaries)
@@ -83,7 +83,7 @@ function build(
     options.createdAt ?? {},
     options.forkParents ?? {},
     new Set<string>(),
-    options.compact ?? false,
+    options.branchTree ?? false,
   )
 }
 
@@ -386,31 +386,68 @@ function copied(turnNumber: number, seq: number, prompt: string, response = ''):
   return { turn: turnNumber, seq, prompt, response }
 }
 
-describe('compact branch-only view', () => {
-  it('draws one head chip per Session and keeps the fork tree', () => {
+describe('branch tree view', () => {
+  it('collapses the runs before and after a fork but keeps the fork card', () => {
     const graph = build([
-      summary('root', [turn(1, 'a'), turn(2, 'b'), turn(3, 'c')]),
-      summary('fork', [turn(1, 'a'), turn(2, 'b'), turn(2, 'd')], 'root'),
-      summary('deep', [turn(1, 'a'), turn(2, 'b'), turn(2, 'd'), turn(3, 'e')], 'fork'),
-    ], { compact: true })
+      summary('root', [turn(1, 'r1'), turn(2, 'r2'), turn(3, 'r3'), turn(4, 'r4'), turn(5, 'r5'), turn(6, 'r6')]),
+      summary('fork', [turn(1, 'r1'), turn(2, 'r2'), turn(3, 'r3'), turn(4, 'child4')], 'root'),
+    ], { branchTree: true, foldRuns: false })
 
-    expect(graph.nodes.length).toBe(3)
-    expect(graph.nodes.every(node => node.kind === 'head')).toBe(true)
-    expect(graph.turnCount).toBe(0)
-    expect(graph.sessions.length).toBe(3)
+    // r1 + r3 (fork) + r4 stay; r2 and r5/r6 become two capsules.
+    expect(graph.nodes.map(node => node.id)).toEqual([
+      'turn:root:1', 'turn:root:3', 'turn:root:4', 'turn:fork:4',
+    ])
+    expect(graph.markers.map(marker => marker.label)).toEqual(['+ 1 轮次', '+ 2 轮次'])
+    expect(graph.turnCount).toBe(7)
+    expect(graph.sessions.length).toBe(2)
     expect(graph.treeCount).toBe(1)
-    // The child head still hangs from its parent's head, so the tree survives.
-    expect(headNodeOf(graph, 'fork').parentId).toBe(headNodeOf(graph, 'root').id)
-    expect(headNodeOf(graph, 'deep').parentId).toBe(headNodeOf(graph, 'fork').id)
+    // The fork child still hangs off the turn that was copied into it.
+    expect(headNodeOf(graph, 'fork').parentId).toBe(turnNodeOf(graph, 'root', 3)?.id)
   })
 
-  it('leaves the full view unchanged when compact is off', () => {
+  it('leaves the full view unchanged when the switch is off', () => {
     const full = build([
       summary('root', [turn(1, 'a'), turn(2, 'b')]),
       summary('fork', [turn(1, 'a'), turn(2, 'b'), turn(3, 'c')], 'root'),
-    ])
+    ], { foldRuns: false })
     expect(full.nodes.some(node => node.kind === 'turn')).toBe(true)
-    expect(full.turnCount).toBeGreaterThan(0)
+    expect(full.turnCount).toBe(3)
+  })
+})
+
+describe('trunk placeholder', () => {
+  it('shows a placeholder when a trunk forks at its last turn', () => {
+    const graph = build([
+      summary('root', [turn(1, 'r1'), turn(2, 'r2')]),
+      summary('fork', [turn(1, 'r1'), turn(2, 'r2'), turn(3, 'child3')], 'root'),
+    ], { foldRuns: false })
+    const forkPoint = turnNodeOf(graph, 'root', 2)
+    const placeholder = nodeOf(graph, 'placeholder:root')
+
+    expect(placeholder.placeholder).toBe(true)
+    expect(placeholder.prompt).toBe('主干无后续')
+    expect(placeholder.kind).toBe('head')
+    expect(placeholder.isHead).toBe(false)
+    expect(graph.edges.some(edge => edge.key === 'chain:' + forkPoint?.id + '>' + placeholder.id)).toBe(true)
+  })
+
+  it('keeps the placeholder beside a collapsed fork in the branch tree view', () => {
+    const graph = build([
+      summary('root', [turn(1, 'r1'), turn(2, 'r2'), turn(3, 'r3'), turn(4, 'r4'), turn(5, 'r5')]),
+      summary('fork', [turn(1, 'r1'), turn(2, 'r2'), turn(3, 'r3'), turn(4, 'r4'), turn(5, 'r5'), turn(6, 'child6')], 'root'),
+    ], { branchTree: true, foldRuns: false })
+
+    expect(nodeOf(graph, 'placeholder:root').placeholder).toBe(true)
+    expect(graph.nodes.map(node => node.id)).toContain('turn:root:5')
+    expect(graph.markers.map(marker => marker.label)).toContain('+ 3 轮次')
+  })
+
+  it('does not add a placeholder when the trunk continues after the fork', () => {
+    const graph = build([
+      summary('root', [turn(1, 'r1'), turn(2, 'r2'), turn(3, 'r3')]),
+      summary('fork', [turn(1, 'r1'), turn(2, 'r2'), turn(3, 'child3')], 'root'),
+    ], { foldRuns: false })
+    expect(graph.nodes.some(node => node.id === 'placeholder:root')).toBe(false)
   })
 })
 
