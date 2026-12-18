@@ -49,7 +49,10 @@ export default (): UserConfig[] => [
     // plugin builds elements with `createElement`, not JSX; the quote bubble is
     // the one portal consumer, so `react-dom` must stay external too — an
     // inlined copy would drag in its own `react` and break hooks in the shell.
-    deps: { neverBundle: ['react', 'react-dom', 'react/jsx-runtime'] },
+    // `react-dom/client` is provided by the kernel as a prebuilt external
+    // module. Keeping it external avoids inlining React's `process.env` guard,
+    // which does not exist in the browser module table.
+    deps: { neverBundle: ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime'] },
     outputOptions: {
       entryFileNames: 'client.js',
       banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(ID)}, factory: (require) => {`,

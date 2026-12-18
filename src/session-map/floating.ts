@@ -17,6 +17,7 @@
  */
 import * as React from 'react'
 import * as ReactDOM from 'react-dom'
+import * as ReactDOMClient from 'react-dom/client'
 import { clampNumber } from './format'
 import { mainSessionId } from './graph'
 import {
@@ -202,15 +203,24 @@ export function storeFloatGeometry(geometry: FloatGeometry): void {
 }
 
 /**
- * React's root handle. Read from the already-external `react-dom` module: the
- * `react-dom/client` subpath expands to a wrapper that reads `process.env`,
- * which does not exist in the browser module table and breaks the import.
+ * React's root handle. `createRoot` lives on `react-dom/client`, which the DSH
+ * kernel provides as a prebuilt external module (no `process.env` in it). The
+ * `react-dom` main entry keeps working on React 18 but dropped `createRoot` in
+ * React 19 — DSH 0.3.0 ships React 19.3.1 — so read the client subpath first
+ * and fall back to the main entry for older kernels.
  */
 type Root = {
   render(children: React.ReactNode): void
   unmount(): void
 }
-const createRoot = (ReactDOM as unknown as { createRoot: (container: HTMLElement) => Root }).createRoot
+type CreateRootModule = { createRoot?: (container: HTMLElement) => Root }
+const clientModule = ReactDOMClient as unknown as CreateRootModule
+const mainModule = ReactDOM as unknown as CreateRootModule
+function createRoot(container: HTMLElement): Root {
+  const impl = clientModule.createRoot ?? mainModule.createRoot
+  if (impl === undefined) throw new Error('react-dom/client.createRoot unavailable')
+  return impl(container)
+}
 
 /** The Document Picture-in-Picture entry point, absent from older DOM libs. */
 interface DocumentPip {
